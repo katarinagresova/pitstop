@@ -20,11 +20,11 @@ run off the mRNA. After a few minutes, footprints pile up on start codons
 make harringtonine footprints:
 
 - **Run-off is not complete.** Ribosomes far into a long CDS have not run off
-  yet, so the harringtonine / elongation ratio grows along the CDS. Leaders
+  yet, so the harringtonine / elongation ratio grows along the CDS. 5′ UTRs
   have a higher ratio than CDSs.
 - **Codons 1-10 after a start are raised.** Ribosomes that made a few peptide
-  bonds before the drug acted stay there: 5-8x at codons 1-5, about 3x at
-  codons 6-10, against the CDS.
+  bonds before the drug acted stay there: 4-8x at codons 1-5, about 3x at
+  codons 6-10, against codons 11-20.
 - **Pauses.** A codon where elongating ribosomes stall has a peak in every
   library, with or without the drug.
 
@@ -52,13 +52,18 @@ their evidence adds up.
 
 The libraries of a pool must have the same P-site offsets, or their P-sites
 are not comparable. Give each `orfs` run of a pool the offsets of
-`pitstop quant` on the pool's harringtonine BAMs, merged into one
-(`--offsets`). The libraries also need the same transcripts: give them the
-same GTF. Transcripts that are not in every `orfs` run are left out.
+`pitstop quant` on the pool's elongation BAMs, merged into one
+(`--offsets`). Not the harringtonine BAMs: `quant` places the offsets with
+the reads at both ends of the CDSs, and after the run-off a harringtonine
+library has few reads at the stop codons. Its offsets can then be a codon
+too long. `starts` then moves each library's read lengths by the 1-2 nt
+that its own digestion needs ([calibration](#1-calibration-and-start-lengths)).
+The libraries also need the same transcripts: give them the same GTF.
+Transcripts that are not in every `orfs` run are left out.
 
 ```bash
-samtools cat -o harr_control.bam harr_control_rep1.bam harr_control_rep2.bam
-pitstop quant --bam harr_control.bam --gtf annotation.gtf --fasta genome.fa \
+samtools cat -o elong_control.bam elong_control_rep1.bam elong_control_rep2.bam
+pitstop quant --bam elong_control.bam --gtf annotation.gtf --fasta genome.fa \
     --read-lengths 18-30 --out-prefix out/control
 for lib in harr_control_rep1 harr_control_rep2 elong_control_rep1 elong_control_rep2; do
     pitstop orfs --bam $lib.bam --gtf annotation.gtf --fasta genome.fa \
@@ -71,14 +76,77 @@ pitstop starts --libraries libraries.tsv --gtf annotation.gtf --fasta genome.fa 
 
 ## Method
 
-### 1. Start lengths and the kernel
+### 1. Calibration and start lengths
 
-For each read length, `starts` counts the harringtonine P-sites around the
-annotated start codons. The **start lengths** are the longest run of
-consecutive lengths whose P-sites peak on the first nt of the start codon in
-every harringtonine library (`--start-lengths` sets them). Only their P-sites
-count, one per alignment, in both kinds of library. Shorter and longer reads
-often peak 1-3 nt away, because their offsets do not fit the start.
+One offset table serves every library of a pool, but the libraries are not
+digested alike. In a harringtonine library, most 5' ends of a read length can
+be 1 nt longer than in the elongation library. Its P-sites then sit 1 nt
+before the codon: at the start codon and at every pause. `starts` therefore
+calibrates each library, per read length, with two anchors:
+
+- the **start peak**: the nt (-15 to +32) where its P-sites peak around the
+  annotated start codons;
+- the **frame**: the frame of the CDS that holds most of its P-sites well
+  inside the CDSs (15 nt or more from both ends).
+
+A length is **calibrated** when its start peak is 2 nt or less from nt 0
+(with 20 P-sites or more at the peak), and the frame does not clearly put
+the P-sites elsewhere. "Clearly" means at least 100 P-sites inside the CDSs,
+and a dominant frame with 1.5 times the P-sites of the frame that the move
+puts onto the codon. Its P-sites then move by minus the start peak. The two
+anchors need each other: the frame cannot tell a codon (a peak at -1 and a
+peak at +2 are both frame 2), and a start peak alone could be a property of
+the start only, not of every P-site of the length. A length that is not
+calibrated moves by its frame if that is clear, else it stays.
+
+A length is **mixed** when a nt beside its start peak has half the peak's
+P-sites or more (with 20 P-sites or more at the peak). Its 5' ends then split
+between two offsets, often a long read with 1 extra nt at the 5' end or
+without it. A length has one offset, so the P-sites of the other half sit
+1 nt off. Which of the two nt is larger can change from library to library,
+and the frame inside the CDSs can follow either half. So a single peak is
+not a stable anchor for such a length: one library would move it, the next
+would not.
+
+A length that is mixed in half of the harringtonine libraries or more is a
+**pair length**, in every library. Its anchor is the **pair**: the start peak
+and the larger nt beside it. The calibration moves the pair onto nt 0 and 1,
+the centre of a start's 4 nt window (step 2), whichever of the two is larger.
+The frame vetoes the move only when its dominant frame is neither frame of
+the pair (with 1.5 times the P-sites of the larger of the two). A pair length
+that is not calibrated moves by its frames if they are clear: the two
+consecutive frames with the most P-sites, each with 1.5 times the P-sites of
+the third, go onto frames 0 and 1.
+
+The **start lengths** come from a QC of each read length in each library. A
+start length:
+
+- is in the **window**, 24-34 nt by default (`--length-window`). An 80S
+  ribosome protects about 28 nt; shorter reads are mostly RNA fragments and
+  other ribosome states, with a weak frame and harringtonine peaks that the
+  elongation libraries do not have;
+- is calibrated in every harringtonine library;
+- has a **clear frame** in every library: 100 P-sites or more well inside the
+  CDSs, and 40% or more of them in one frame (a third is no frame).
+
+Of the runs of consecutive lengths that pass, the run with the most P-sites
+wins. `--start-lengths` sets the start lengths instead.
+Only their P-sites count, one per alignment, in both kinds of library.
+
+`lengths.tsv` has the QC, per library and length: the P-sites (all, their
+share of the library's, and per region), the P-sites per frame inside the
+CDSs, the start peak and the larger nt beside it, whether the length is
+mixed, a pair length and calibrated, its move, its offset (the pool's offset
+plus the move), and the verdict (`pass`, or why not). `profiles.tsv` has the
+profiles behind it: per library and length, the P-sites around the annotated
+starts and stop codons and along the CDSs, from the pool's offsets, before
+the calibration. The report (`starts.html`,
+[Usage](usage.md#the-report-of-starts)) draws both: look at it before you
+trust the start lengths: a length that the calibration moves peaks at -1 or
++1 in its library's profile, and its row gives its offset and the move; a
+mixed length has two nt with about the same P-sites at its peak
+(`beside_peak` close to `at_peak`), and a pair length moves the pair
+(`start_peak` and `beside_nt`) onto nt 0 and 1.
 
 The **kernel** is the shape of a start: per length, the harringtonine P-sites
 minus the elongation P-sites (scaled on codons 11-20), as a share of nt -15
@@ -92,8 +160,22 @@ P-sites on nt 0, a few % on nt -1, and the rest on codons 1-10. A wider
 window, such as the codon +-1 codon, holds a few more of them, but it also
 holds nt 0 of the codon before or after. Then two start codons one codon
 apart get the same reads, and the scan cannot tell which one is used. With
-the narrow window, the start codon wins against its neighbours in 97-98% of
-the annotated starts.
+the narrow window, the start codon wins against its neighbours in 91-95% of
+the annotated starts with 30 or more harringtonine P-sites in the three
+windows.
+
+**The peak.** The window still holds nt 0 of three other codons: the codon
+1 nt after the start codon, and the codons 1 and 2 nt before it. A
+harringtonine peak on one of them gives the window many reads. Examples are
+the ribosomes that queue behind a pause, and a start at a codon that is not a
+start codon. The near-start rule ([section 5](#5-the-scan)) cannot stop the
+start codon beside such a peak, because the peak is not a candidate. So a
+start is called only when its **peak** is on nt 0: `peak_nt` is the nt of
+the window with the most harringtonine P-sites (-1, 0, 1 or 2; a tie with
+nt 0 is nt 0), and a call needs 0. The P-sites of a pair length at nt 1
+count at nt 0, because the calibration puts its start peak on nt 0 and 1
+([step 1](#1-calibration-and-start-lengths)). The null windows follow the
+same rule: one counts as a false call only with its peak on nt 0.
 
 ### 3. The background
 
@@ -105,9 +187,9 @@ $$
 $$
 
 - $\lambda$ is the window's elongation rate (step 4).
-- $f_b$ is a factor per **bin** of region and distance: leaders by nt
+- $f_b$ is a factor per **bin** of region and distance: 5′ UTRs by nt
   before the CDS start (0, 30, 100, 300 and more), the CDS by codon from its
-  start (0, 20, 50, 100, 200, 400, 700, 1,000 and more), trailers by nt after
+  start (0, 20, 50, 100, 200, 400, 700, 1,000 and more), 3′ UTRs by nt after
   the stop codon, and transcripts without an annotated CDS.
 - $s_t$ is a scale per transcript: harringtonine against elongation reads
   differ between transcripts.
@@ -125,7 +207,7 @@ its positions but the windows and codons 1-10 of annotated starts.
 Write $R = s_t f_b$, $h$ and $e$ for the harringtonine and elongation P-sites
 in the window. The window's elongation rate has a gamma prior. Its mean
 $\lambda_0$ is the elongation density of the window's nt in their transcript:
-per zone (leader, CDS frame 0, 1 and 2, trailer), as a window of 4 nt holds
+per zone (5′ UTR, CDS frame 0, 1 and 2, 3′ UTR), as a window of 4 nt holds
 one or two frame-0 nt of a CDS. Its shape $a$ is fit per region on the null
 windows. Then
 
@@ -144,7 +226,7 @@ an elongation peak (a pause) from being shrunk, so a pause is not called.
   $p \le 0.01$. A scan calibrates it twice ([section 5](#5-the-scan)).
 - $p = P(H \ge h)$; `enrichment` is $h / m$.
 - $q$ is Benjamini-Hochberg per **class**: the annotated starts, and the other
-  starts per region (leader, CDS, trailer, transcript without a CDS). With
+  starts per region (5′ UTR, CDS, 3′ UTR, transcript without a CDS). With
   `--scan`, BH counts every start codon of the class: the ones without
   harringtonine reads are tests with $p = 1$.
 - `typical_p` is the $p$ the window would have with the reads of a typical
@@ -156,8 +238,21 @@ an elongation peak (a pause) from being shrunk, so a pause is not called.
   with the reads of all pools. Ribosomes that made a few peptide bonds before
   harringtonine acted raise the codons 1-5 of a used start. A pause, or a peak
   at a codon that cannot start, mostly does not raise them.
-- `starts_stats.tsv` gives, per class, the rate of null windows at the $p$ of
-  the last call, and the false calls that rate gives over the class's tests.
+- `false_calls.tsv` gives the false calls per class and bin of expected
+  reads (0-0.3, 0.3-1, 1-3, 3-10, 10-30, 30 or more). In each bin: the share
+  of the null windows at or below the $p$ of the last call of the class and
+  with their peak on nt 0, times the tests of the bin, and the share of the calls of the bin that this
+  makes false, with a 95% interval (Clopper-Pearson for the null windows'
+  share). A class takes the null windows of its region; the annotated starts
+  take the CDS's.
+- **A bin with a high false share drops its calls.** A call needs the false
+  share of its class and bin to be 10% or less (`--max-false-share`; 1 keeps
+  every call). `kept` in `false_calls.tsv` says which bins keep their calls,
+  and `false_share` in `starts.tsv` gives each start the share of its class
+  and bin. The share is the estimate itself, not the top of its interval: a
+  bin without null windows at the cut keeps its calls, and so does a bin
+  without null windows. `starts_stats.tsv` gives per class the calls dropped
+  (`calls_dropped`), and the sums of the kept bins.
 
 ### 5. The scan
 
@@ -171,9 +266,13 @@ they are called in order:
 1. The codons 1-10 of an annotated start are not called: harringtonine raises
    them when the start is used, and the test cannot tell them from a start.
 2. The candidates are taken by $p$, smallest first. A candidate with
-   $q < 0.05$ (`--fdr`) is **called** unless a called start stops it.
+   $q < 0.05$ (`--fdr`) and its peak on nt 0 ([section 2](#2-the-window))
+   is **called** unless a called start stops it.
 3. A called start stops the candidates within 8 nt of it and in its codons
    1-10. `stopped_by` names the start that stops a candidate.
+4. The calls in a bin with a false share above `--max-false-share`
+   ([section 4](#4-the-test)) are dropped. A dropped call still stops its
+   neighbours: they share its reads.
 
 Thus of two starts one or two codons apart, only the stronger is called.
 
@@ -210,24 +309,37 @@ catalogue's ORFs in other libraries, and score their frames with
 - **Power depends on the elongation reads.** A start with few elongation reads
   in its window has a wide posterior for its elongation rate, so it needs many
   harringtonine reads. Look at `expected` and `typical_p`.
-- **Leaders need more.** Leaders have a higher harringtonine / elongation
-  ratio than CDSs near their start, so a leader start needs more
+- **5′ UTRs need more.** 5′ UTRs have a higher harringtonine / elongation
+  ratio than CDSs near their start, so a 5′ UTR start needs more
   harringtonine reads than a CDS start with the same elongation reads.
-- **Deep leader starts.** The expected false calls in `starts_stats.tsv`
-  come from the null windows of all depths, and most null windows are
-  shallow. Leader windows with many expected reads have more peaks at codons
-  that cannot start. In the five pools of the validation, an estimated 7% of
-  the leader calls with fewer than 30 expected reads are false, but 11-43% of
-  those with 30 or more. Most deep calls also raise their codons 1-5, as a
-  used start does; most peaks at null codons do not. Thus the deep calls stay
-  in the output. Find them by `expected`, and look at their `shoulder` before
-  you use one alone. For one start the shoulder is noisy: 25-29% of the
-  annotated starts with 3 or more expected reads have a shoulder of 0 or less
-  (median 0.9-1.2), and more than half of the null-codon peaks that reach the
-  $p$ of a call (median -0.7 to -0.1).
-- **Trailers.** Harringtonine libraries can hold RNA fragments that the
-  elongation libraries do not have, mostly in trailers and of short reads.
-  `starts_stats.tsv` gives many expected false calls in trailers; use those
+- **False calls by depth.** Windows with many expected reads have more peaks
+  at codons that cannot start, so the false share is given per bin of
+  expected reads (`false_calls.tsv` and the report). In the five pools of
+  the validation, 1-3% of the 5′ UTR calls with 0.3-10 expected reads are
+  false by the null windows, 10.4% with 10-30 (its calls are dropped), and
+  6% with 30 or more (95% interval 0.2-35%). A lower `--fdr` does not make a bin cleaner: in a bin,
+  the null windows reach a small $p$ about as often as the start codons do.
+  In the 5′ UTR bin with 3-10 expected reads, the false share stays at 2-3%
+  from $p \le 0.01$ to $p \le 10^{-10}$, while the start codons that reach
+  that $p$ go down by 87%. So pitstop drops whole bins: the calls of a bin
+  with a false share above 10% (`--max-false-share`).
+- **Deep 5′ UTR starts.** The deep bins have few null windows (147 at 30
+  or more expected reads in the validation), so their false share has a
+  wide interval, and one null window can move a bin across the 10% of
+  `--max-false-share`. Other evidence does not show that the deep calls are
+  more often false. Their start context is that of the shallow calls: the
+  5′ UTR calls with 10-30 expected reads have a purine at -3 in 70% and a G
+  at +4 in 55%, with 30 or more 72% and 51%, with 1-3 71% and 51%, and the
+  start codons that are not called 54-56% and 30-31%. Most deep calls (66%)
+  also raise their codons 1-5, as a used start does. To keep the calls of a
+  dropped bin, raise `--max-false-share`, and look at their `shoulder`
+  before you use one alone. For one start the shoulder is noisy: 28% of the
+  annotated starts with 3 or more expected reads have a shoulder of 0 or
+  less (median 1.0), and so do 32-73% of the null-codon peaks that reach
+  the $p$ of a call (median -0.6 to 0.7).
+- **3′ UTRs.** Harringtonine libraries can hold RNA fragments that the
+  elongation libraries do not have, mostly in 3′ UTRs and of short reads.
+  `false_calls.tsv` gives many expected false calls in 3′ UTRs; use those
   calls with care.
 - **Multimappers.** Each alignment counts once, so paralogs and pseudogenes
   share a start peak. `multimapped` gives the share of the window's reads
@@ -235,40 +347,52 @@ catalogue's ORFs in other libraries, and score their frames with
 
 ## Validation on real data
 
-A human cell line, two pools of three replicates (one experiment, two
-conditions): six harringtonine libraries and their six elongation libraries.
+A human cell line, four experiments: five pools of three replicates (one
+experiment in two conditions), 15 harringtonine libraries and their 15
+elongation libraries, on a transcriptome with one transcript per gene (12,519
+with a CDS).
 
-- **Start lengths**: 23-29 nt. The kernel holds 44-51% of its P-sites at nt 0
-  and 3-4% at nt -1.
-- **Background**: leader factors are 2.4-2.9 near the CDS start and 1.0-1.4
-  300 nt or more before it; CDS factors are 0.16-0.22 at codons 20-200 and
-  reach 1 at codon 1,000 (all against codons 1,000 and more).
-- **Null windows** (held-out transcripts): 0.17-0.19x alpha at $p \le 0.01$
-  and 0.9-1.2x alpha at $p \le 0.001$ in leaders.
-- **Annotated starts** (scan): 60.5% called; 29% of those with less than 0.3
-  expected reads in the window, 82% with 1-3, 93-95% with 3 or more. Near an
-  annotated start, the best call is on the annotated codon in 99.4%.
+- **Start lengths**: 26-30 nt. 30 nt is mixed in 14 of the 15 harringtonine
+  libraries (the nt beside the start peak has 45-93% of its P-sites) and 25
+  nt in 13; 26-29 nt in none (37% or less). 30 nt is a pair length: its pair
+  is nt -1 and 0 in all 15, and it moves by +1 in all 15. 25 nt is a pair
+  length too, but it is not calibrated in 3 libraries (their peak is at
+  -3). The kernel of the start lengths holds 36-53% of its P-sites at nt 0
+  and 1-5% at nt -1; the kernel of 30 nt holds 35-73% at nt 0 and 1, and
+  0.6-1.1% at nt 2.
+- **Background**: 5′ UTR factors are 1.3-3.3 near the CDS start and 0.7-1.7
+  300 nt or more before it; CDS factors are 0.16-0.50 at codons 20-200 and
+  0.8-0.95 at codons 700-1,000 (all against codons 1,000 and more).
+- **Null windows** (held-out transcripts: $\phi$ from the null windows of
+  half the transcripts, $p$ of the other half): 0.14-0.16x alpha at
+  $p \le 0.01$ and 0.8-0.9x alpha at $p \le 0.001$ in 5′ UTRs; 0.30-0.33x
+  and 0.95-0.98x in CDSs.
+- **Annotated starts** (scan): 58% called (7,238 of 12,519; of the 7,572
+  with $q < 0.05$, 265 have their peak off nt 0); 22% of those with less
+  than 0.3 expected reads in the window, 25% with 0.3-1, 51% with 1-3, 90%
+  with 3 or more. Of the annotated starts with a call within 8 nt, the call
+  is on the annotated codon in 99.9%.
 - **Swaps**: with an elongation library as the "harringtonine" library of
-  another replicate (replicate 3 against 2, in each pool), 6 of 12,294
-  annotated starts are called. With replicate 1, whose short footprints fit
-  other offsets than the pool's, 410-417 are: give each pool offsets that fit
-  all its libraries.
-- **Start context**: called leader starts have a purine at -3 in 58-75% and a
-  G at +4 in 40-60%; start codons in leaders that are not called, at the
-  same depth, 50-58% and 22-37% ([Kozak 1986](#references)). The sequence
+  another replicate (replicate 3 on 2, and replicate 1 on 2, in each pool),
+  1 and 1 of the 12,519 annotated starts are called, and 65 and 90 5′ UTR
+  starts (3,820 with the harringtonine libraries).
+- **Start context**: called 5′ UTR starts have a purine at -3 in 69-73% and a
+  G at +4 in 50-55%; start codons in 5′ UTRs that are not called, at the
+  same depth, 54-58% and 30-34% ([Kozak 1986](#references)). The sequence
   plays no part in the test.
-- **Five pools**: the two pools above and one pool from each of three other
-  experiments, 15 harringtonine libraries in all. The scan
-  calls 7,516 leader starts at q < 0.05, and the catalogue has 4,161 uORFs
-  and 1,078 uoORFs. False calls among the leader calls, estimated per bin of
-  expected reads (the null windows' rate at the cut times the leader start
-  codons of the bin): 7% below 30 expected reads, 13% in all. At 30 or more
-  expected reads, the null codons of that depth give 43% (95% interval
-  30-60%). The harringtonine reads in codons 1-5 after the call give less:
-  35% of the deep calls raise these codons more than 2-fold against the
-  codons before the call, against 38-50% of the shallower calls and 11% of
-  the deep null peaks. If the true deep starts are like the shallower calls,
-  11-38% of the deep calls are false.
+- **5′ UTR calls**: 6,321 5′ UTR starts have $q < 0.05$. 4,751 of them have
+  their peak on nt 0, and the scan calls 4,251 (the near-start rule). The
+  bin with 10-30 expected reads has a false share above 10% (10.4%, 95%
+  interval 2-30%), so its 431 calls are dropped: 3,820 calls stay, and the
+  catalogue has 2,791 uORFs and 751 uoORFs. False calls among the 5′ UTR
+  calls, estimated per bin of expected reads (the null windows' rate at the
+  cut times the 5′ UTR start codons of the bin): before the drop 3.7% below
+  30 expected reads and 4.3% in all, after it 3.6%. At 30 or more expected
+  reads, 6% (95% interval 0.2-35%): one of the 147 null windows of that
+  depth reaches the cut. The harringtonine reads in codons 1-5 after the
+  call do not point to more: 37% of the deep calls raise these codons more
+  than 2-fold against the codons before the call, as do 38-44% of the calls
+  with 1-30 expected reads.
 
 ## References
 

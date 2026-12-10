@@ -1,7 +1,7 @@
 import argparse
 import logging
 
-from . import __version__, orfs, score, starts
+from . import __version__, inspect, orfs, repair, score, starts
 from .quant import quantify
 
 
@@ -42,8 +42,27 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="pitstop")
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="command", required=True)
+    i = sub.add_parser("inspect", help="read QC of one library: the read lengths and their frames, regions, read ends "
+                                       "and complexity; flags, the read lengths to use, and an HTML report")
+    i.add_argument("--bam", required=True, help="transcriptome alignments (reference names = transcript ids)")
+    i.add_argument("--gtf", required=True)
+    i.add_argument("--fasta", required=True, help="genome FASTA of the GTF")
+    i.add_argument("--out-prefix", required=True,
+                   help="writes <prefix>.inspect.html, .summary.tsv, .lengths.tsv, .anchors.tsv, .ends.tsv, "
+                        ".complexity.tsv")
+    r = sub.add_parser("repair", help="clip the untemplated 5' nt: a new BAM in which the extra 5' nucleotides that "
+                                      "do not match the transcript are soft clips, and a table of the reads it changed")
+    r.add_argument("--bam", required=True, help="transcriptome alignments (reference names = transcript ids)")
+    r.add_argument("--gtf", required=True)
+    r.add_argument("--fasta", required=True, help="genome FASTA of the GTF")
+    r.add_argument("--out-prefix", required=True,
+                   help="writes <prefix>.bam (and <prefix>.bam.bai if the input is sorted by coordinate), "
+                        "<prefix>.repair.tsv")
     q = sub.add_parser("quant", help="P-site offsets and CDS quantification from a transcriptome BAM")
     add_shared(q, "quant.tsv, .offsets.tsv, .ties.tsv, .stats.tsv, .psites.tsv, .qc.tsv")
+    q.add_argument("--qc-read-lengths", type=read_lengths, metavar="LO-HI",
+                   help="read lengths that get offsets and a qc.tsv region (default: --read-lengths; must contain "
+                        "them). Only --read-lengths are counted")
     o = sub.add_parser("orfs", help="reads per ORF in its reading frame (one P-site offset per read length), "
                                     "and outside the ORFs per transcript")
     add_shared(o, "orfs.tsv, .frames.tsv, .codons.tsv, .offsets.tsv, .ties.tsv, .stats.tsv, "
@@ -56,8 +75,12 @@ def main(argv=None):
                    help="out prefixes of `pitstop orfs` runs with the same ORF table; their codons are summed")
     s.add_argument("--out-prefix", required=True, help="writes <prefix>.scores.tsv, .decoys.tsv, .score_stats.tsv")
     s.add_argument("--frame-lengths", type=read_lengths, metavar="LO-HI",
-                   help=f"read lengths that vote (default: those with a frame-0 share >= {score.MIN_FRAME0} "
-                        "in every library)")
+                   help="read lengths that vote (default: those with a frame in the library, clean or two frames; "
+                        f"with --frame-model codon: those with a frame-0 share >= {score.MIN_FRAME0} in every library)")
+    s.add_argument("--frame-model", choices=score.FRAME_MODELS, default=score.FRAME_MODELS[0],
+                   help="length (default): a codon votes from the P-sites of every read length with a frame, each by "
+                        "its frame profile, when one frame is 7/3 times as likely as the others or more. codon: a "
+                        "codon leads with more P-sites in the ORF's frame than in either other frame")
     t = sub.add_parser("starts", help="start evidence: harringtonine P-sites against matched elongation P-sites, "
                                       "from `pitstop orfs` runs")
     t.add_argument("--libraries", required=True,
@@ -73,28 +96,43 @@ def main(argv=None):
                             "and write their ORFs (<prefix>.start_orfs.tsv) and the catalogue: their uORFs and uoORFs "
                             "and the annotated CDSs (<prefix>.catalogue.tsv)")
     t.add_argument("--out-prefix", required=True,
-                   help="writes <prefix>.starts.tsv, .kernel.tsv, .factors.tsv, .starts_stats.tsv")
+                   help="writes <prefix>.starts.html (the report), .starts.tsv, .lengths.tsv, .profiles.tsv, "
+                        ".libraries.tsv, .kernel.tsv, .factors.tsv, .start_codons.tsv, .false_calls.tsv, "
+                        ".starts_stats.tsv")
     t.add_argument("--start-lengths", type=read_lengths, metavar="LO-HI",
-                   help="read lengths that count (default: the longest run of lengths whose harringtonine P-sites "
-                        "peak at nt 0 of the annotated starts in every library)")
+                   help="read lengths that count (default: those that pass the QC in --length-window: their P-sites "
+                        "peak within 2 nt of the annotated starts in every harringtonine library, and have a clear "
+                        "frame in every library; see <prefix>.lengths.tsv)")
+    t.add_argument("--length-window", type=read_lengths, metavar="LO-HI", default=starts.WINDOW,
+                   help="the read lengths the QC chooses the start lengths from (default "
+                        f"{starts.WINDOW[0]}-{starts.WINDOW[1]}: an 80S footprint is about 28 nt)")
     t.add_argument("--start-codons", type=codons, metavar="CODON,...",
                    help=f"with --scan: the start codons to test (default {','.join(starts.START_CODONS)}). The "
                         "annotated starts are tested whatever their codon")
     t.add_argument("--fdr", type=float, default=starts.FDR,
                    help="the BH cut: the scan calls the starts with q below it, and starts_stats.tsv counts them")
+    t.add_argument("--max-false-share", type=float, default=starts.MAX_FALSE_SHARE,
+                   help="drop the calls of each class and bin of expected reads whose false share, estimated from the "
+                        f"null windows (<prefix>.false_calls.tsv), is above this (default {starts.MAX_FALSE_SHARE:g}; "
+                        "1 keeps every call)")
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    if a.command == "quant":
+    if a.command == "inspect":
+        inspect.run(a.bam, a.gtf, a.fasta, a.out_prefix)
+    elif a.command == "repair":
+        repair.run(a.bam, a.gtf, a.fasta, a.out_prefix)
+    elif a.command == "quant":
         quantify(a.bam, a.gtf, a.fasta, a.read_lengths, a.out_prefix, offsets_path=a.offsets,
-                 min_support=a.min_offset_support, tol=a.tol, max_iter=a.max_iter)
+                 min_support=a.min_offset_support, tol=a.tol, max_iter=a.max_iter, qc_lengths=a.qc_read_lengths)
     elif a.command == "orfs":
         orfs.run(a.bam, a.gtf, a.fasta, a.read_lengths, a.out_prefix, orfs_path=a.orfs, offsets_path=a.offsets,
                  min_support=a.min_offset_support, tol=a.tol, max_iter=a.max_iter)
     elif a.command == "score":
-        score.run(a.orfs_prefix, a.out_prefix, frame_lengths=a.frame_lengths)
+        score.run(a.orfs_prefix, a.out_prefix, frame_lengths=a.frame_lengths, frame_model=a.frame_model)
     else:
         starts.run(a.libraries, a.gtf, a.fasta, a.out_prefix, orfs_path=a.orfs, scan=a.scan,
-                   start_lengths=a.start_lengths, start_codons=a.start_codons, fdr=a.fdr)
+                   start_lengths=a.start_lengths, start_codons=a.start_codons, fdr=a.fdr, window=a.length_window,
+                   max_false_share=a.max_false_share)
 
 
 if __name__ == "__main__":

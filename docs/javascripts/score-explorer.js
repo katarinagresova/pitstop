@@ -3,7 +3,8 @@
   "use strict";
   const NS = "http://www.w3.org/2000/svg";
   const C = { f0: "#2a9d8f", off: "#9aa5b1", cds: "#4c78a8", text: "#263238", muted: "#78909c", axis: "#b0bec5" };
-  const CUT = 0.0026;   // the p cut of q < 0.05 in orfs.md's 6 real libraries
+  const CUT = 0.0023;   // the p cut of q < 0.05 in orfs.md's 6 real libraries
+  const CLEAN = 0.7;    // the frame model's lengths: top share CLEAN or more (or two frames; not in this widget)
 
   // ln k!, for the binomial.
   const LF = [0];
@@ -51,6 +52,7 @@
   }
 
   const piOf = (p) => [p.pi0, (1 - p.pi0) / 2, (1 - p.pi0) / 2];
+  const rot = (q, g) => [q[g], q[(g + 1) % 3], q[(g + 2) % 3]];
   // ORF frame f is CDS frame (f + h) mod 3 for an ORF in frame h of its CDS.
   const inCds = (p, j) => p.overlap > 0 && j >= p.codons - p.overlap;
 
@@ -78,13 +80,21 @@
     return s > 0 ? w.map((x) => x / s) : [1 / 3, 1 / 3, 1 / 3];
   }
 
-  function score(counts, p, independent) {
+  // model: the frame model, as score.py's default, for one read length with the profile piOf(p). It has a frame if
+  // pi0 >= CLEAN; then pi0 / ((1 - pi0) / 2) >= 7/3, so a codon votes when one frame has more reads than either other
+  // (a tie does not vote), and leads when that frame is 0. Null, P(lead | vote): the larger of one clump (q0) and
+  // independent reads (exact here), so 1/3 outside a host CDS. Else the count vote: every codon with reads votes,
+  // p = the larger of q0 and the multinomial P(lead).
+  function score(counts, p, model) {
     const rows = [];
     counts.forEach((c, j) => {
       const n = c[0] + c[1] + c[2];
-      if (!n) return;
-      const q = nullQ(p, j), multi = leadProbability(n, q);
-      rows.push({ j, n, lead: c[0] > Math.max(c[1], c[2]), p: independent ? multi : Math.max(q[0], multi) });
+      if (!n || (model && p.pi0 < CLEAN)) return;
+      const q = nullQ(p, j), lead = c[0] > Math.max(c[1], c[2]), top = [...c].sort((a, b) => b - a);
+      if (!model) { rows.push({ j, n, lead, p: Math.max(q[0], leadProbability(n, q)) }); return; }
+      if (top[0] === top[1]) return;
+      const vote = [0, 1, 2].reduce((a, g) => a + leadProbability(n, rot(q, g)), 0);
+      rows.push({ j, n, lead, p: Math.max(q[0], leadProbability(n, q) / vote) });
     });
     const ps = rows.map((r) => r.p), leads = rows.filter((r) => r.lead).length;
     const expected = ps.reduce((a, b) => a + b, 0), v = ps.reduce((a, b) => a + b * (1 - b), 0);
@@ -129,7 +139,8 @@
       range("overlap", "codons inside a host CDS", 0, 30, 1, 0) +
       range("cdsDensity", "CDS reads per codon", 0, 20, 0.5, 5) +
       '<label>ORF in CDS frame <select data-k="cdsFrame"><option value="1">1</option><option value="2">2</option></select></label>' +
-      '<label><input data-k="independent" type="checkbox"> null: independent reads</label>' +
+      '<label>vote <select data-k="model"><option value="1">frame model (default)</option>' +
+      '<option value="0">count vote</option></select></label>' +
       '<span><button type="button" data-act="draw">new draw</button></span>';
     root.appendChild(controls);
     const q = (k) => controls.querySelector(`[data-k="${k}"]`);
@@ -156,9 +167,9 @@
     }
 
     function draw() {
-      const p = params(), independent = q("independent").checked;
+      const p = params(), model = q("model").value === "1";
       const counts = simulate(p, prng(seed));
-      const s = score(counts, p, independent);
+      const s = score(counts, p, model), leading = new Set(s.rows.filter((r) => r.lead).map((r) => r.j));
       root.rk = { params: p, counts, score: s };
       while (svg.firstChild) svg.removeChild(svg.firstChild);
 
@@ -186,24 +197,24 @@
           const h = (n / ymax) * ph;
           el("rect", { x: cx + (f - 1.5) * bw, y: base - h, width: bw - 0.6, height: h, fill: f === 0 ? C.f0 : C.off }, svg);
         });
-        if (c[0] > Math.max(c[1], c[2])) label(svg, cx, base + 14, "✓", { "font-size": Math.min(11, cw * 1.25), fill: C.f0 });
+        if (leading.has(j)) label(svg, cx, base + 14, "✓", { "font-size": Math.min(11, cw * 1.25), fill: C.f0 });
         if ((j + 1) % 5 === 0 || p.codons <= 15) label(svg, cx, base + 28, String(j + 1), { "font-size": 10, fill: C.muted });
       });
       label(svg, x0 - 6, base + 28, "codon", { "font-size": 10, fill: C.muted, "text-anchor": "end" });
       label(svg, x0 - 6, base - ph + 4, String(ymax), { "font-size": 10, fill: C.muted, "text-anchor": "end" });
       label(svg, x0 - 6, base, "0", { "font-size": 10, fill: C.muted, "text-anchor": "end" });
 
-      let t = `<b>${s.rows.length}</b> of ${p.codons} codons have reads and vote · <b>${s.leads}</b> lead ` +
+      const withReads = counts.filter((c) => c[0] + c[1] + c[2] > 0).length;
+      let t = `<b>${withReads}</b> of ${p.codons} codons have reads, <b>${s.rows.length}</b> vote · <b>${s.leads}</b> lead ` +
               `(${s.expected.toFixed(1)} expected) · z ${isNaN(s.z) ? "–" : s.z.toFixed(1)} · ` +
               `<b>p ${fmtP(s.p)}</b> · min_p ${fmtP(s.minP)}.`;
-      if (s.minP > CUT)
+      if (model && p.pi0 < CLEAN)
+        t += ` π<sub>0</sub> is below ${CLEAN}: this read length has no frame, so the frame model gives it no vote.`;
+      else if (s.minP > CUT)
         t += ` min_p is above ${CUT}, the p cut of 6 real libraries: with these codons with reads, the ORF could not` +
              " pass even if every vote led.";
       else if (s.p <= CUT) t += ` p is at or below ${CUT}, the p cut of 6 real libraries.`;
       else t += ` min_p is below ${CUT}, the p cut of 6 real libraries, but too few votes led to reach it.`;
-      if (independent)
-        t += " The independent-reads null takes a codon's reads as separate draws, so a clump that leads looks like" +
-             " a rare event: compare p with the box unticked.";
       readout.innerHTML = t;
     }
 

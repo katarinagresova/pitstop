@@ -22,6 +22,11 @@ PLANTED = {28: [(12, .7), (11, .1), (13, .2)],
            29: [(12, .6), (11, .15), (13, .25)],
            30: [(12, .5), (13, .3), (14, .2)]}
 TRUE_OFFSETS = {(length, -d % 3): d for length, ds in PLANTED.items() for d, _ in ds}
+# make_start_dataset's: PLANTED's, but no length near `starts`' mixed lengths (a nt beside the start peak with half
+# its P-sites). With PLANTED's, 30 nt is mixed (0.6) and 29 nt at the edge (0.43-0.52 over seeds 3-12)
+START_OFFSETS = {28: PLANTED[28],
+                 29: [(12, .65), (11, .15), (13, .2)],
+                 30: [(12, .65), (13, .2), (14, .15)]}
 
 # name, strand, exons (kind, utr nt, codons, utr nt), isoforms {name: exon indices}, CDS reads per isoform
 GENES = [
@@ -205,7 +210,7 @@ def make_dataset(directory, seed=1):
 ORF_READS = {"U1:CDS": 6000, "U1_uORF": 400, "U2_main": 2000, "U2_uoORF": 300, "U3:CDS": 2000, "U3_uoORF": 300,
              "U4:CDS": 2000, "U5:CDS": 2000, "U5_uoORF": 600, "N1_ORF": 300}
 # reads with their P-site on the start codon: U1_CUG has no others, U4's CDS has a start peak whose
-# reads 1-2 nt long at the 5' end put their P-site in U4_uoORF's leader part (untranslated)
+# reads 1-2 nt long at the 5' end put their P-site in U4_uoORF's 5' UTR part (untranslated)
 PEAKS = {"U1_CUG": 150, "U4:CDS": 150}
 BACKGROUND = 0.4
 
@@ -256,15 +261,17 @@ def outside_id(txs, orfs, name, p):
     tx = txs[name]
     if tx["cds_start"] is None:
         return f"{name}:transcript"
-    return f"{name}:leader" if p < tx["cds_start"] else f"{name}:trailer"
+    return f"{name}:5UTR" if p < tx["cds_start"] else f"{name}:3UTR"
 
 
-def make_orf_dataset(directory, seed=2, background_under_orfs=False):
+def make_orf_dataset(directory, seed=2, background_under_orfs=False, offsets=None):
     """Reference, BAM and ORF table (with rows to drop, and U2's CDS listed as U2_main).
     truth[component] = reads drawn from it whose P-site at the phase-0 offset (12) is in it
     (ORF: its span; outside component: its positions); the rest are counted in truth["leaked"].
     background_under_orfs: background over every position, as for the score; truth then counts
-    the background drawn under ORFs as leaked."""
+    the background drawn under ORFs as leaked. offsets: {length: [(offset, probability)]} in place of
+    PLANTED (offset 12 is frame 0, 11 frame 1, 13 frame 2)."""
+    planted = offsets or PLANTED
     rng = np.random.default_rng(seed)
     txs, orfs = build_orf_transcripts(rng)
     genome, pos = [], 0
@@ -286,8 +293,8 @@ def make_orf_dataset(directory, seed=2, background_under_orfs=False):
     truth, reads = {}, []
     for comp, name, p in sources:
         seq = txs[name]["seq"]
-        length = rng.choice(list(PLANTED))
-        ds, ps = zip(*PLANTED[length])
+        length = rng.choice(list(planted))
+        ds, ps = zip(*planted[length])
         pos5 = p - rng.choice(ds, p=ps)
         if pos5 < 0 or pos5 + length > len(seq):
             continue
@@ -318,9 +325,9 @@ def make_orf_dataset(directory, seed=2, background_under_orfs=False):
 # background is raised per region (HARR_*), and each planted start adds a kernel of `worth` x density reads
 # (KERNEL: share per nt from the start's first nt). Counts are Poisson.
 START_PEAK, PAUSE = 5, 15
-BG_LEADER, BG_TRAILER, BG_TRANSCRIPT = 0.05, 0.02, 0.05
+BG_5UTR, BG_3UTR, BG_TRANSCRIPT = 0.05, 0.02, 0.05
 KERNEL = {0: 0.5, **{3 * c: 0.06 for c in range(1, 6)}, **{3 * c: 0.04 for c in range(6, 11)}}
-HARR_LEADER, HARR_TRAILER, HARR_TRANSCRIPT = 4.0, 1.5, 1.5
+HARR_5UTR, HARR_3UTR, HARR_TRANSCRIPT = 4.0, 1.5, 1.5
 WORTH = 60     # a planted start: its kernel in codons of its ORF's density
 KOZAK = "GCCACC"
 
@@ -348,12 +355,12 @@ def build_start_transcripts(rng, n_fill=30):
     stop = lambda: str(rng.choice(STOPS))
     txs, orfs, pauses = {}, {}, {}
 
-    def add(name, leader, n_codons, density, worth=WORTH, trailer=150):
-        """A transcript: leader (its last 6 nt KOZAK), then a CDS of n_codons starting ATG GCC, stop, trailer."""
-        leader = leader[:-6] + KOZAK
-        txs[name] = leader + "ATGGCC" + codons(n_codons - 2) + stop() + rand(trailer)
-        orfs[f"{name}:CDS"] = (name, len(leader), len(leader) + 3 * n_codons, density, worth)
-        return len(leader)
+    def add(name, utr5, n_codons, density, worth=WORTH, utr3=150):
+        """A transcript: 5' UTR (its last 6 nt KOZAK), then a CDS of n_codons starting ATG GCC, stop, 3' UTR."""
+        utr5 = utr5[:-6] + KOZAK
+        txs[name] = utr5 + "ATGGCC" + codons(n_codons - 2) + stop() + rand(utr3)
+        orfs[f"{name}:CDS"] = (name, len(utr5), len(utr5) + 3 * n_codons, density, worth)
+        return len(utr5)
 
     for i in range(n_fill):
         add(f"F{i}", rand(int(rng.integers(250, 450))), int(rng.integers(150, 400)), float(rng.uniform(0.5, 3)))
@@ -364,7 +371,7 @@ def build_start_transcripts(rng, n_fill=30):
     add("S1", lead, 200, 1.5)
     orfs["S1_uATG"] = ("S1", 60, 99, 1.0, WORTH)
     orfs["S1_uCTG"] = ("S1", s, s + 27, 1.0, WORTH)
-    # S2: a uoORF, ATG 61 nt before the CDS (another frame), its leader part of sense codons
+    # S2: a uoORF, ATG 61 nt before the CDS (another frame), its 5' UTR part of sense codons
     lead = rand(84) + KOZAK
     s = len(lead)
     add("S2", lead + "ATGGCC" + codons(18) + rand(7), 200, 1.5)
@@ -398,7 +405,7 @@ def build_start_transcripts(rng, n_fill=30):
     # N1: no CDS, a translated ORF
     txs["N1"] = rand(144) + KOZAK + "ATGGCC" + codons(29) + stop() + rand(200)
     orfs["N1_ORF"] = ("N1", 150, 243, 1.0, WORTH)
-    # untranslated candidates: the first ATG or CTG of the first ten fillers' leaders that has a stop
+    # untranslated candidates: the first ATG or CTG of the first ten fillers' 5' UTRs that has a stop
     for i in range(10):
         name = f"F{i}"
         seq, cs = txs[name], orfs[f"{name}:CDS"][1]
@@ -424,8 +431,8 @@ def start_profiles(txs, orfs, pauses):
             h += BG_TRANSCRIPT * HARR_TRANSCRIPT
         else:
             d = orfs[f"{name}:CDS"][3]
-            e[:cs], h[:cs] = BG_LEADER * d, BG_LEADER * d * HARR_LEADER
-            e[ce:], h[ce:] = BG_TRAILER * d, BG_TRAILER * d * HARR_TRAILER
+            e[:cs], h[:cs] = BG_5UTR * d, BG_5UTR * d * HARR_5UTR
+            e[ce:], h[ce:] = BG_3UTR * d, BG_3UTR * d * HARR_3UTR
             peaks = [(cs, START_PEAK * d)] + ([(pauses[name], PAUSE * d)] if name in pauses else [])
             for p, x in peaks:
                 e[p] += x
@@ -440,9 +447,10 @@ def start_profiles(txs, orfs, pauses):
     return out
 
 
-def make_start_dataset(directory, seed=5, replicates=2):
+def make_start_dataset(directory, seed=5, replicates=2, harr_offsets=None):
     """Reference, ORF table (the ORFs but the CDSs) and per replicate an elongation and a harringtonine BAM
-    (libs[(kind, rep)])."""
+    (libs[(kind, rep)]), the 5' ends at START_OFFSETS. harr_offsets: {length: [(offset, probability)]} for the
+    harringtonine libraries in place of START_OFFSETS' (another digestion: e.g. most 5' ends 1 nt longer)."""
     rng = np.random.default_rng(seed)
     txs, orfs, pauses = build_start_transcripts(rng)
     genome, pos = [], 0
@@ -455,12 +463,13 @@ def make_start_dataset(directory, seed=5, replicates=2):
     libs = {}
     for rep in range(1, replicates + 1):
         for k, kind in enumerate(("elongation", "harringtonine")):
+            offsets = {**START_OFFSETS, **(harr_offsets or {})} if kind == "harringtonine" else START_OFFSETS
             reads = []
             for name, tx in txs.items():
                 seq = tx["seq"]
                 for p in np.repeat(np.arange(len(seq)), rng.poisson(prof[name][k])):
-                    length = int(rng.choice(list(PLANTED)))
-                    ds, ps = zip(*PLANTED[length])
+                    length = int(rng.choice(list(START_OFFSETS)))
+                    ds, ps = zip(*offsets[length])
                     pos5 = p - int(rng.choice(ds, p=ps))
                     if 0 <= pos5 <= len(seq) - length:
                         reads.append((f"{kind}{rep}_{len(reads)}_x1", seq[pos5:pos5 + length], f"{length}M",
@@ -471,3 +480,76 @@ def make_start_dataset(directory, seed=5, replicates=2):
     orf_path = directory / "starts_orfs.tsv"
     orf_path.write_text("ORF_id\tName\tstart\tend\n" + "".join(f"{i}\t{n}\t{s}\t{e}\n" for i, n, s, e in table))
     return dict(fasta=fa, gtf=gtf, orfs=orf_path, libs=libs, txs=txs, orf_coords=orfs, pauses=pauses)
+
+
+# inspect dataset (make_inspect_dataset): the transcripts of GENES, footprints whose P-sites are on the CDS codons (with
+# start and stop peaks), and one length per problem: length -> (share of the CDS reads, {offset: probability}).
+INSPECT_LENGTHS = {21: (0.10, {12: 1.0}),                    # short state: 5' end at -12, short at the 3' end
+                   27: (0.15, {12: 0.5, 11: 0.5}),           # mixed: two groups of 5' ends
+                   28: (0.35, {12: 0.9, 13: 0.05, 11: 0.05}),
+                   29: (0.25, {12: 0.85, 13: 0.10, 11: 0.05}),
+                   34: (0.15, {13: 1.0})}                    # long: the extra length at the 3' end
+INSPECT_START_SPLIT = {29: {12: 0.6, 11: 0.4}}   # P-sites on the start codon: mixed at the starts, clean in the CDS
+FRAGMENT = 20         # RNA fragments: uniform in the 3' UTRs and on the transcript without a CDS
+UNTEMPLATED = "T"     # the added 5' nt (A where the transcript has T)
+
+
+def make_inspect_dataset(directory, seed=7, scale=2, fragments=1500, copied=0.1, copies=2, untemplated=0.0,
+                         junk_cigar_reads=5, unknown_ref_reads=9):
+    """reads.bam with known truth. copied: the share of the footprints that get `copies` extra reads (other names).
+    untemplated: the share of the reads with an added 5' nt that mismatches the transcript; half of them soft-clipped
+    (1S), half aligned (the alignment starts 1 nt before the footprint). Truth: the reads as (name, seq, cigar, hits),
+    their footprint (pitstop's view: transcript, 5' end, length) and whether the added nt is aligned."""
+    rng = np.random.default_rng(seed)
+    genome, txs = build(rng)
+    fa, gtf = write_reference(directory, genome, txs)
+    lengths = list(INSPECT_LENGTHS)
+    weights = np.array([INSPECT_LENGTHS[x][0] for x in lengths])
+    feet = []   # (transcript, 5' end, length)
+    for _, _, _, _, abundance in GENES:
+        for name, n in abundance.items():
+            tx = txs[name]
+            cs, ce = tx["cds_start"], tx["cds_end"]
+            n *= scale
+            psites = list(cs + 3 * rng.integers(0, (ce - cs) // 3, n))
+            peak = int(5 * n / ((ce - cs) // 3))
+            psites += [cs] * peak + [ce - 3] * peak
+            for p in psites:
+                length = lengths[rng.choice(len(lengths), p=weights / weights.sum())]
+                offsets = INSPECT_LENGTHS[length][1]
+                if p == cs:
+                    offsets = INSPECT_START_SPLIT.get(length, offsets)
+                offs, probs = zip(*offsets.items())
+                p5 = p - rng.choice(offs, p=probs)
+                if 0 <= p5 and p5 + length <= len(tx["seq"]):
+                    feet.append((name, int(p5), length))
+    ends = [(t, tx["cds_end"] + 3, len(tx["seq"])) for t, tx in txs.items() if tx["cds_start"] is not None]
+    ends += [(t, 0, len(tx["seq"])) for t, tx in txs.items() if tx["cds_start"] is None]
+    for _ in range(fragments):
+        t, lo, hi = ends[rng.integers(len(ends))]
+        if hi - lo > FRAGMENT:
+            feet.append((t, int(rng.integers(lo, hi - FRAGMENT)), FRAGMENT))
+    feet += [f for f in feet if rng.random() < copied for _ in range(copies)]
+    reads = []
+    for i, (t, p5, length) in enumerate(feet):
+        seq = txs[t]["seq"][p5:p5 + length]
+        hits = [(u, p) for u, tx in txs.items() for p in _find_all(tx["seq"], seq)]
+        name = f"r{i}"
+        cigar, aligned = f"{length}M", False
+        if rng.random() < untemplated:
+            before = {txs[u]["seq"][p - 1] if p > 0 else "" for u, p in hits}
+            add = "A" if UNTEMPLATED in before else UNTEMPLATED
+            seq = add + seq
+            if rng.random() < 0.5 and all(p > 0 for _, p in hits):
+                cigar, aligned, hits = f"{length + 1}M", True, [(u, p - 1) for u, p in hits]
+            else:
+                cigar = f"1S{length}M"
+        reads.append((name, seq, cigar, hits, (t, p5, length), aligned))
+    for j in range(junk_cigar_reads):
+        t = next(iter(txs))
+        reads.append((f"junk_{j}", txs[t]["seq"][100:127], "10M1D17M", [(t, 100)], None, False))
+    for j in range(unknown_ref_reads):
+        reads.append((f"unknown_{j}", "A" * 28, "28M", [("unannotated", 5)], None, False))
+    bam_path = directory / "reads.bam"
+    write_bam(bam_path, txs, [r[:4] for r in reads])
+    return dict(fasta=fa, gtf=gtf, bam=bam_path, txs=txs, reads=reads)

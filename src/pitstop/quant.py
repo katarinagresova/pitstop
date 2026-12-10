@@ -18,6 +18,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from . import annotation, bam, offsets
+from .tables import write_stats, write_tsv
 
 log = logging.getLogger(__name__)
 
@@ -116,6 +117,16 @@ def em(unique, classes, counts, lengths, tol, max_iter):
     return alpha, steps, change, loglik(alpha)
 
 
+def run_em(unique, classes, counts, lengths, tol, max_iter, stats):
+    """em(), with its numbers in stats. Raises RuntimeError if it did not converge. Returns alpha."""
+    alpha, iterations, change, loglik = em(unique, classes, counts, lengths, tol, max_iter)
+    stats.update(em_iterations=iterations, em_last_max_change=change, em_tol=tol, em_loglik=loglik)
+    log.info("EM: %d iterations, last max change %.3g reads, log-likelihood %.6f", iterations, change, loglik)
+    if change >= tol:
+        raise RuntimeError(f"EM did not converge in {max_iter} iterations (last max change {change:.3g} reads)")
+    return alpha
+
+
 def tie_groups(unique, classes):
     """ORFs that no read tells apart: no unique reads, identical class membership and weights."""
     classes_t = classes.T.tocsr()
@@ -130,10 +141,11 @@ def tie_groups(unique, classes):
 def qc_table(aln, anno, lengths, has_off, psite_in_cds, psite):
     """Reads per read length, P-site region and 5' end phase (qc.tsv), every read of `aln` once: split evenly
     over its alignments to transcripts with a CDS or, if it has none, over all its alignments.
+    lengths: the QC read lengths (quant's --qc-read-lengths, default --read-lengths).
     has_off, psite_in_cds, psite: assign() on the alignments of `aln` to a transcript with a CDS at a length
     in `lengths`, in their order in `aln`.
-      region  where the P-site is: leader, CDS (start codon to last sense codon) or trailer (the stop codon
-              and after); NA without a CDS, at a length outside `lengths` or without an offset
+      region  where the P-site is: 5UTR, CDS (start codon to last sense codon) or 3UTR (the stop codon
+              and after); NA without a CDS, at a length outside the QC read lengths or without an offset
       phase   (5' end - CDS start) mod 3, as in offsets.tsv, if the 5' end is in the CDS; else NA"""
     has_cds = np.zeros(aln.n_reads, dtype=bool)
     has_cds[aln.read[aln.tx >= 0]] = True
@@ -146,40 +158,54 @@ def qc_table(aln, anno, lengths, has_off, psite_in_cds, psite):
     window = np.flatnonzero(coding & (aln.length >= lengths[0]) & (aln.length <= lengths[1]))
     assert window.size == psite.size
     # small integer codes, not strings and Int64 (less memory), in the order in which a groupby with
-    # dropna=False sorts the labels: phase 0-2, NA 3; region CDS 0, leader 1, trailer 2, NA 3
+    # dropna=False sorts the labels: phase 0-2, NA 3; region CDS 0, 5UTR 1, 3UTR 2, NA 3
     phase = np.where(in_cds, (aln.pos5 - start) % 3, 3).astype(np.int8)
     region = np.full(weight.size, 3, dtype=np.int8)
     region[window[has_off]] = np.select([psite < start[window], psite_in_cds], [1, 0], 2)[has_off]
     qc = (pd.DataFrame({"length": aln.length, "region": region, "phase": phase, "reads": weight})
           .groupby(["length", "region", "phase"])["reads"].sum().reset_index())
     r, p = qc["region"].to_numpy(), qc["phase"].to_numpy()
-    qc["region"] = pd.array(np.array(["CDS", "leader", "trailer", None], dtype=object)[r], dtype="string")
+    qc["region"] = pd.array(np.array(["CDS", "5UTR", "3UTR", None], dtype=object)[r], dtype="string")
     qc["phase"] = pd.arrays.IntegerArray(np.where(p < 3, p, 0).astype(np.int64), p == 3)
     return qc
 
 
 def quantify(bam_path, gtf, fasta, lengths, out_prefix, offsets_path=None, min_support=30,
-             tol=1e-3, max_iter=100_000):
+             tol=1e-3, max_iter=100_000, qc_lengths=None):
+    """qc_lengths: read lengths that get offsets and a qc.tsv region (default `lengths`); it must contain
+    `lengths`. Only `lengths` are counted: the other outputs, and the offsets of `lengths`, are as without it."""
+    lo, hi = lengths
+    qlo, qhi = lengths if qc_lengths is None else qc_lengths
+    if qlo > lo or qhi < hi:
+        raise ValueError(f"the QC read lengths {qlo}-{qhi} do not contain the read lengths {lo}-{hi}")
     stats = {}
     anno = annotation.load_annotation(gtf, fasta)
     stats.update({f"annotation_{k}": v for k, v in anno.stats.items()})
     aln = bam.read_bam(bam_path, anno, stats)
     bam_aln = aln
 
-    lo, hi = lengths
-    aln = aln.subset((aln.length >= lo) & (aln.length <= hi))
-    stats["reads_in_length_window"] = aln.count_reads()
+    aln = aln.subset((aln.length >= qlo) & (aln.length <= qhi))
+    counted = (aln.length >= lo) & (aln.length <= hi)
+    stats["reads_in_length_window"] = aln.subset(counted).count_reads()
     aln = aln.subset(aln.tx >= 0)
-    stats["reads_on_cds_transcript"] = aln.count_reads()
+    counted = (aln.length >= lo) & (aln.length <= hi)
+    stats["reads_on_cds_transcript"] = aln.subset(counted).count_reads()
 
     if offsets_path is None:
-        offsets_df = offsets.estimate_offsets(aln, anno, lengths, min_support)
+        offsets_df = offsets.estimate_offsets(aln.subset(counted), anno, lengths, min_support)
+        if (qlo, qhi) != (lo, hi):
+            # a second estimate, not one over the QC lengths: read_weights counts a read's alignments in the
+            # subset, and a 5' soft clip can put one read's alignments on both sides of the counted lengths
+            qc_df = offsets.estimate_offsets(aln, anno, (qlo, qhi), min_support)
+            offsets_df = pd.concat([offsets_df, qc_df[~qc_df["length"].between(lo, hi)]]).sort_values(
+                ["length", "phase"], ignore_index=True)
     else:
         offsets_df = offsets.read_offsets(offsets_path)
-    table = offsets.lookup(offsets_df, lengths)
-    has_off, in_cds, psite = assign(aln, anno, table, lengths)
-    qc = qc_table(bam_aln, anno, lengths, has_off, in_cds, psite)
+    table = offsets.lookup(offsets_df, (qlo, qhi))
+    has_off, in_cds, psite = assign(aln, anno, table, (qlo, qhi))
+    qc = qc_table(bam_aln, anno, (qlo, qhi), has_off, in_cds, psite)
     del bam_aln   # only qc_table needs every alignment
+    aln, has_off, in_cds, psite = aln.subset(counted), has_off[counted], in_cds[counted], psite[counted]
     stats["reads_with_offset"] = aln.subset(has_off).count_reads()
     psite = psite[in_cds]
     aln = aln.subset(in_cds)
@@ -187,11 +213,7 @@ def quantify(bam_path, gtf, fasta, lengths, out_prefix, offsets_path=None, min_s
 
     unique, classes, counts = equivalence_classes(aln.read, aln.tx, len(anno.tx))
     stats.update(reads_unique=int(unique.sum()), reads_multi=int(counts.sum()), equivalence_classes=len(counts))
-    alpha, iterations, change, loglik = em(unique, classes, counts, anno.cds_len.astype(float), tol, max_iter)
-    stats.update(em_iterations=iterations, em_last_max_change=change, em_tol=tol, em_loglik=loglik)
-    log.info("EM: %d iterations, last max change %.3g reads, log-likelihood %.6f", iterations, change, loglik)
-    if change >= tol:
-        raise RuntimeError(f"EM did not converge in {max_iter} iterations (last max change {change:.3g} reads)")
+    alpha = run_em(unique, classes, counts, anno.cds_len.astype(float), tol, max_iter, stats)
 
     has_reads = (unique > 0) | (np.diff(classes.T.tocsr().indptr) > 0)
     ties = tie_groups(unique, classes)
@@ -207,17 +229,16 @@ def quantify(bam_path, gtf, fasta, lengths, out_prefix, offsets_path=None, min_s
         "ritpm": np.where(has_reads, density / density.sum() * 1e6, np.nan),
         "NumReads": np.where(has_reads, alpha, np.nan),
     })
-    quant.to_csv(f"{out_prefix}.quant.tsv", sep="\t", index=False, na_rep="NA")
-    offsets_df.to_csv(f"{out_prefix}.offsets.tsv", sep="\t", index=False, na_rep="NA")
-    pd.DataFrame([(anno.tx[t], anno.tx[g[0]]) for g in ties for t in g],
-                 columns=["Name", "tie_group"]).to_csv(f"{out_prefix}.ties.tsv", sep="\t", index=False)
-    pd.DataFrame({
+    write_tsv(quant, f"{out_prefix}.quant.tsv", na_rep="NA")
+    write_tsv(offsets_df, f"{out_prefix}.offsets.tsv", na_rep="NA")
+    write_tsv(pd.DataFrame([(anno.tx[t], anno.tx[g[0]]) for g in ties for t in g], columns=["Name", "tie_group"]),
+              f"{out_prefix}.ties.tsv")
+    write_tsv(pd.DataFrame({
         "read": np.array(aln.read_names, dtype=object)[aln.read],
         "Name": np.array(anno.tx, dtype=object)[aln.tx],
         "psite": psite,
         "length": aln.length,
-    }).to_csv(f"{out_prefix}.psites.tsv", sep="\t", index=False)
-    qc.to_csv(f"{out_prefix}.qc.tsv", sep="\t", index=False, na_rep="NA")
-    pd.DataFrame(list(stats.items()), columns=["stat", "value"]).to_csv(
-        f"{out_prefix}.stats.tsv", sep="\t", index=False)
+    }), f"{out_prefix}.psites.tsv")
+    write_tsv(qc, f"{out_prefix}.qc.tsv", na_rep="NA")
+    write_stats(stats, f"{out_prefix}.stats.tsv")
     return quant, offsets_df, stats

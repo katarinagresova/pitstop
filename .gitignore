@@ -40,8 +40,10 @@ htmlcov/
 # agents
 CLAUDE.md
 PLAN.md
+RECORD.md
 
 # local
 validation/
+manuscript/
 design/
 .env*

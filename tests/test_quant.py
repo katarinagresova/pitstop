@@ -149,3 +149,56 @@ def test_deterministic_and_offsets_reusable(run, data, tmp_path):
     for suffix in ("quant.tsv", "offsets.tsv", "ties.tsv", "stats.tsv", "psites.tsv", "qc.tsv"):
         assert filecmp.cmp(f"{run['prefix']}.{suffix}", f"{again}.{suffix}", shallow=False), suffix
     assert filecmp.cmp(f"{run['prefix']}.quant.tsv", f"{reused}.quant.tsv", shallow=False)
+
+
+COUNTED = (29, 30)
+
+
+@pytest.fixture(scope="module")
+def qc_runs(data, tmp_path_factory):
+    """Count 29-30 nt, without and with QC read lengths 28-30."""
+    d = tmp_path_factory.mktemp("qc_lengths")
+    args = (str(data["bam"]), str(data["gtf"]), str(data["fasta"]), COUNTED)
+    quant.quantify(*args, str(d / "plain"))
+    quant.quantify(*args, str(d / "wide"), qc_lengths=WINDOW)
+    return d / "plain", d / "wide"
+
+
+def test_qc_lengths_count_nothing_more(qc_runs):
+    plain, wide = qc_runs
+    for suffix in ("quant.tsv", "ties.tsv", "psites.tsv", "stats.tsv"):
+        assert filecmp.cmp(f"{plain}.{suffix}", f"{wide}.{suffix}", shallow=False), suffix
+    plain_rows = open(f"{plain}.offsets.tsv").read().splitlines()
+    wide_rows = open(f"{wide}.offsets.tsv").read().splitlines()
+    assert plain_rows == [r for r in wide_rows if not r.startswith("28\t")]
+
+
+def test_qc_lengths_fill_region(qc_runs):
+    plain, wide = (pd.read_csv(f"{p}.qc.tsv", sep="\t", dtype={"region": "string", "phase": "Int64"})
+                   for p in qc_runs)
+    pd.testing.assert_frame_equal(*(q[q["length"].between(*COUNTED)].reset_index(drop=True) for q in (plain, wide)),
+                                  check_exact=True)
+    by = ["length", "phase"]
+    sums = [q.groupby(by, dropna=False)["reads"].sum() for q in (plain, wide)]
+    pd.testing.assert_series_equal(*sums, check_exact=False)
+    assert plain.loc[plain["length"] == 28, "region"].isna().all()
+    at28 = wide[wide["length"] == 28].groupby("region")["reads"].sum()
+    assert at28["CDS"] / at28.sum() > 0.9
+    off = pd.read_csv(f"{qc_runs[1]}.offsets.tsv", sep="\t")
+    got = {(r.length, r.phase): r.offset for r in off.itertuples() if r.length == 28}
+    assert got == {k: d for k, d in TRUE_OFFSETS.items() if k[0] == 28}
+
+
+@pytest.mark.parametrize("qc_lengths", [(29, 30), (28, 29)])
+def test_qc_lengths_must_contain_read_lengths(data, tmp_path, qc_lengths):
+    with pytest.raises(ValueError, match="do not contain the read lengths 28-30"):
+        quant.quantify(str(data["bam"]), str(data["gtf"]), str(data["fasta"]), WINDOW, str(tmp_path / "s"),
+                       qc_lengths=qc_lengths)
+
+
+def test_wide_offsets_reusable(qc_runs, data, tmp_path):
+    plain, wide = qc_runs
+    reused = tmp_path / "reused"
+    quant.quantify(str(data["bam"]), str(data["gtf"]), str(data["fasta"]), COUNTED, str(reused),
+                   offsets_path=f"{wide}.offsets.tsv")
+    assert filecmp.cmp(f"{plain}.quant.tsv", f"{reused}.quant.tsv", shallow=False)
