@@ -191,7 +191,11 @@ Inputs:
 ORFs overlapping the CDS out of frame (uoORFs), and others — alongside the
 annotated CDS, and keeps every read's reading frame instead of snapping it to
 the CDS. `pitstop score` turns those per-codon counts into frame evidence for
-each ORF, pooled over one or more `orfs` runs (e.g. replicate libraries):
+each ORF, pooled over one or more `orfs` runs (e.g. replicate libraries). A
+codon votes from the P-sites of every read length with a frame in its
+library (clean or two frames, as in `inspect`), each by its frame profile;
+`--frame-model codon` counts the P-sites of the score lengths instead
+([The codon lead score](orfs.md#5-the-codon-lead-score)):
 
 ```bash
 pitstop orfs --bam sample_rep1.bam --gtf annotation.gtf --fasta genome.fa \
@@ -220,7 +224,7 @@ not say: [Reading the results](orfs.md#reading-the-results).
 | `<prefix>.ties.tsv`, `<prefix>.stats.tsv`, `<prefix>.psites.tsv` | as for `quant`, but over every ORF and outside component: `ties.tsv` is `ORF_id tie_group`, and `psites.tsv` keeps every P-site, not only those assigned to a CDS. |
 | `<prefix>.scores.tsv` | one row per scored ORF: `ORF_id Name type start end codons codons_with_reads reads in_frame_share leads expected z p min_p q` — `p`/`q` are the frame-evidence significance and its BH correction; `min_p` is the best `p` the ORF's length and reads could reach. |
 | `<prefix>.decoys.tsv` | each ORF shifted by +1 and +2 nt and scored the same way, for null calibration. |
-| `<prefix>.score_stats.tsv` | the read lengths used and how many ORFs/decoys were scored. |
+| `<prefix>.score_stats.tsv` | the read lengths used (`model_lengths`: each with the number of libraries in which it votes) and how many ORFs/decoys were scored. |
 
 ## Start sites: `starts`
 

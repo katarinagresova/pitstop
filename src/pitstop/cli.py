@@ -72,8 +72,12 @@ def main(argv=None):
                    help="out prefixes of `pitstop orfs` runs with the same ORF table; their codons are summed")
     s.add_argument("--out-prefix", required=True, help="writes <prefix>.scores.tsv, .decoys.tsv, .score_stats.tsv")
     s.add_argument("--frame-lengths", type=read_lengths, metavar="LO-HI",
-                   help=f"read lengths that vote (default: those with a frame-0 share >= {score.MIN_FRAME0} "
-                        "in every library)")
+                   help="read lengths that vote (default: those with a frame in the library, clean or two frames; "
+                        f"with --frame-model codon: those with a frame-0 share >= {score.MIN_FRAME0} in every library)")
+    s.add_argument("--frame-model", choices=score.FRAME_MODELS, default=score.FRAME_MODELS[0],
+                   help="length (default): a codon votes from the P-sites of every read length with a frame, each by "
+                        "its frame profile, when one frame is 7/3 times as likely as the others or more. codon: a "
+                        "codon leads with more P-sites in the ORF's frame than in either other frame")
     t = sub.add_parser("starts", help="start evidence: harringtonine P-sites against matched elongation P-sites, "
                                       "from `pitstop orfs` runs")
     t.add_argument("--libraries", required=True,
@@ -117,7 +121,7 @@ def main(argv=None):
         orfs.run(a.bam, a.gtf, a.fasta, a.read_lengths, a.out_prefix, orfs_path=a.orfs, offsets_path=a.offsets,
                  min_support=a.min_offset_support, tol=a.tol, max_iter=a.max_iter)
     elif a.command == "score":
-        score.run(a.orfs_prefix, a.out_prefix, frame_lengths=a.frame_lengths)
+        score.run(a.orfs_prefix, a.out_prefix, frame_lengths=a.frame_lengths, frame_model=a.frame_model)
     else:
         starts.run(a.libraries, a.gtf, a.fasta, a.out_prefix, orfs_path=a.orfs, scan=a.scan,
                    start_lengths=a.start_lengths, start_codons=a.start_codons, fdr=a.fdr, window=a.length_window)

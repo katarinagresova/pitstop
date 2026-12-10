@@ -62,7 +62,7 @@ many of its codons, show that ribosomes elongate through it.
 A real case, from libraries of a human cell line: one CUG in the 5′ UTR of a
 highly expressed mRNA holds as many P-sites as the mRNA's AUG start codon, so
 a span count makes the ORF that starts at this CUG look well translated. But
-only 2.3-3.7% of the reads after the CUG are in that ORF's frame — the rest
+only 2.9-4.1% of the reads after the CUG are in that ORF's frame — the rest
 follow the CDS, which the ORF overlaps — and harringtonine, which holds ribosomes at start
 codons ([Ingolia et al. 2011](#references)), raises the AUG peak but not the
 CUG's: with it, the AUG has 11-18x the CUG's P-sites, without it about as
@@ -106,6 +106,7 @@ flowchart TB
 | A footprint that merely overlaps an ORF's span was not necessarily made by a ribosome translating it. | Counts a codon as evidence only if ribosomes keep landing in that ORF's own reading frame ([step 5](#5-the-codon-lead-score)). |
 | ORFs overlap: a uoORF sits over a CDS's start out of frame; several candidates can share a stop. | Splits shared reads by an EM with a frame term: where two ORFs put a read in different frames, as a uoORF and its CDS do, it goes by frame as well as by density ([step 4](#4-em-with-a-frame-term)). ORFs that share a stop share a frame, so their reads go by density alone ([Known limits](#known-limits)). |
 | Short ORFs, and ORFs with few reads, cannot tell translated from not. | Reports `min_p`: the best score the ORF's length and read depth could ever reach, next to its actual score ([Reading the results](#reading-the-results)). |
+| Some read lengths put a ribosome's P-sites on two neighbouring nt (two frames), so a count splits a translated codon between two frames. | Scores each codon by the likelihood of each frame, from each length's frame profile: the pair counts for one frame ([step 5](#5-the-codon-lead-score)). |
 | A host CDS's own off-frame "noise" can look like translation in an ORF that overlaps it. | Where they overlap, the null adds the host CDS's reads, spread over the frames by the frame profile of all CDSs, instead of assuming an even 1/3 ([step 5](#5-the-codon-lead-score)). |
 
 ## 1. The ORF table
@@ -294,30 +295,64 @@ with one `--orfs-prefix`. The runs must share one ORF table: if their
 
 <figure markdown="span">
   ![Seven codons of an ORF after its start codon, their P-sites split by frame: four lead, two do not, one has no reads](img/codon_lead.svg)
-  <figcaption>Every codon but the start codon casts one vote: it <b>leads</b> when more of its
-  score-length P-sites are in the ORF's own frame than in either other frame. A codon with no reads
-  does not vote. A peak is one codon, so it is one vote at most, however many reads it holds.
-  Codons are numbered as in <code>codons.tsv</code>: codon 0, the start codon, is not shown.</figcaption>
+  <figcaption>Every codon but the start codon casts one vote at most. With one read length that has
+  a clean frame, a codon votes when one frame holds more of its P-sites than either other frame, and
+  it <b>leads</b> when that frame is the ORF's own. A codon with no reads does not vote. A peak is one
+  codon, so it is one vote at most, however many reads it holds. Codons are numbered as in
+  <code>codons.tsv</code>: codon 0, the start codon, is not shown.</figcaption>
 </figure>
 
 - **Why the start codon does not vote.** Ribosomes that initiate make a peak
   at the start codon whether or not they go on to elongate, as at the 5′ UTR
   CUG in the [Background](#background). The codons after it ask only whether
   ribosomes elongate in the ORF's frame.
-- **Which lengths vote.** By default, the read lengths whose frame-0 share is
-  at least 0.9 in *every* given library's `frames.tsv` (`--frame-lengths LO-HI`
-  overrides this). Using the same lengths for every library in a comparison
-  matters more than using every length. If no length passes in every library,
-  `score` stops and asks for `--frame-lengths`; the lengths given must be
-  inside every run's `--read-lengths`.
-- **The null.** For a codon that is not translated, each of its 3 positions is
+- **Which lengths vote.** In each library, every read length with a frame
+  in its `frames.tsv`, by the classes of `inspect`
+  ([Usage, `inspect`](usage.md#read-qc-inspect)): a clean frame (a top-frame
+  share of 0.7 or more) or two frames (the second frame has half of the top
+  frame or more, the third 0.15 or less), from 100 interior P-sites or more
+  and 0.3% of them or more. A length with no frame gives no vote. The
+  lengths can differ between libraries: `score_stats.tsv` lists each with the
+  number of libraries in which it votes. `--frame-lengths LO-HI` limits them
+  to a range.
+- **The vote.** Each read length $l$ of library $b$ has its frame profile
+  $s_{bl}$: the shares of `frames.tsv`, with one pseudo-read per frame
+  ([step 3](#3-frame-true-p-sites-and-the-frame-profile)). Frame $g$ of a
+  codon gets the log-likelihood
+  $$
+  \ell(g) = \sum_{\text{P-sites}} \log s_{bl}\big((k - g) \bmod 3\big),
+  $$
+  with $k$ the P-site's nt in the codon (0, 1, 2) and $b$, $l$ its library
+  and length. The codon votes when its most likely frame is at least 7/3
+  times as likely as the second, and it **leads** when that frame is the
+  ORF's frame 0. A codon that does not vote is not counted.
+- **Why 7/3.** It is 0.7 / 0.3, the cut of a clean frame: one P-site of a
+  clean length always votes, for the frame its profile puts it in. A length
+  with two frames, e.g. $s = (0.5, 0.45, 0.05)$, puts the P-sites of a
+  translated codon on two nt, and one P-site cannot tell its two frames
+  apart (0.5 against 0.45): it does not vote. Two P-sites on the two nt of
+  the pair make frame 0 nine times as likely as either other
+  ($0.5 \cdot 0.45$ against $0.45 \cdot 0.05$ and $0.05 \cdot 0.5$): they vote.
+  A count would split them between two frames. With one clean length, the
+  vote is a count: the frame with more P-sites, and a tie does not vote.
+- **The null outside a CDS.** For a codon that is not translated and not
+  in a CDS, the three frames are exchangeable: its P-sites moved by one nt,
+  in a circle, are as likely as the P-sites themselves. The move changes the
+  most likely frame by one, but not its ratio to the second. So a codon that
+  votes leads with probability exactly 1/3, whatever the mix of lengths and
+  libraries, and however its reads clump.
+- **The null inside a CDS.** Inside the host CDS (one of the codon's 3 nt
+  in it), the CDS's frame breaks this symmetry. Each of the codon's 3 nt is
   weighted by its expected reads from the EM: the ORF's own density as a
-  frame-less background, plus, inside the host CDS, the CDS's density times
-  $3\,\pi_l(\phi)$, with $\phi$ that position's frame in the CDS — the same
-  frame term the EM uses. This gives the null frame probabilities $q$ per read length and
-  library; a codon's $q$ mixes them, weighted by its reads of each. Outside any
-  CDS overlap $q = (1/3, 1/3, 1/3)$, but inside one, the host CDS's own frame bleed
-  raises or lowers the untranslated odds of a lead.
+  frame-less background, plus the CDS's density times $3\,\pi_l(\phi)$,
+  with $\phi$ that nt's frame in the CDS — the same frame term the EM uses.
+  This gives each P-site null shares $q$ over the 3 nt, per read length and
+  library. The lead probability $p_i$, P(lead | vote), is then the larger of
+  two extremes. **One clump**: all of the codon's P-sites are on one nt,
+  chosen with their mean null share; a clump votes on every nt or on none,
+  and leads on one nt only, so $p_i$ is that nt's mean share. **Independent
+  P-sites**: each on its own nt; exact for 8 P-sites or fewer, a normal
+  approximation above.
 - **Why the ORF's own density is the background.** The null is "this ORF is
   not translated": its reads, at the density observed, then come from
   sources with no frame. Thus depth alone does not make a call; only the
@@ -326,26 +361,19 @@ with one `--orfs-prefix`. The runs must share one ORF table: if their
   read length with $\pi_l = (0.9, 0.07, 0.03)$, and the uoORF as dense as the
   CDS ($d$). The uoORF's frames 0, 1, 2 are the CDS's frames 1, 2, 0, so they
   get $d(1 + 3 \cdot 0.07) = 1.21d$, $d(1 + 3 \cdot 0.03) = 1.09d$ and
-  $d(1 + 3 \cdot 0.9) = 3.7d$: $q = (0.20, 0.18, 0.62)$. A lead in the
-  uoORF's frame then has a null probability of 0.20, not 1/3, so it is
-  stronger evidence than outside the CDS.
-- **One vote per codon.** A codon's reads do not arrive independently — two
-  footprints of a codon share a nucleotide far more often than independent
-  draws would — so treating them as a multinomial sample is anti-conservative.
-  Each codon's lead probability $p_i$ is instead the *larger* of two
-  extremes: $q_0$ (all of the codon's reads count as a single clump) and the
-  exact multinomial probability for its read count (independent reads). This
-  is conservative outside a CDS overlap (where $q_0 = 1/3$) and only differs
-  from it where the ORF's frame is also the host CDS's dominant frame. In 6
-  human libraries, at codons with 2 reads, both reads were in one frame in
-  80% of the 5′ UTR codons and 75% of the 3′ UTR codons, against 33% for
-  independent reads; reads with one alignment clumped as much or more. So in
-  5′ UTRs, a codon with 2 reads led in a given frame about 0.27 of the time,
-  not the multinomial's 1/9. The multinomial alone called 184 uORFs and
-  uoORFs, one vote 97, all of them among the 184; the 87 calls lost had a
-  median of 6 codons with reads and 2.2 reads per codon. Synthetic reads do
-  not clump, so on synthetic data one vote is conservative: U2's and U3's
-  uoORFs are not called ([worked example](#worked-example)).
+  $d(1 + 3 \cdot 0.9) = 3.7d$: $q = (0.20, 0.18, 0.62)$. A clump of this
+  length leads on nt 0 only, so a lead in the uoORF's frame has a null
+  probability of 0.20 or more, not 1/3: it is stronger evidence than
+  outside the CDS.
+- **Why one vote per codon.** A codon's reads do not arrive independently:
+  two footprints of a codon share a nucleotide far more often than
+  independent draws would. In 6 human libraries, at codons with 2 reads,
+  both reads were in one frame in 80% of the 5′ UTR codons and 75% of the
+  3′ UTR codons, against 33% for independent reads; reads with one alignment
+  clumped as much or more. A null that takes a codon's reads as independent
+  is then anti-conservative. One vote per codon, with its lead probability
+  given the vote, does not depend on how the reads clump outside a CDS; and
+  inside one, the clump is one of the two extremes.
 - **The statistic.** With $\text{leads} = \sum_i \mathbb{1}[\text{codon } i
   \text{ leads}]$:
   $$
@@ -363,10 +391,21 @@ with one `--orfs-prefix`. The runs must share one ORF table: if their
   would read the CDS's translated codons. Every uoORF loses exactly one of its
   two copies this way (the shift that puts it in the CDS's frame), as does an
   out-of-frame ORF inside a CDS; a uORF's copies never do.
+- **The count vote.** `--frame-model codon` counts instead: a codon leads
+  when more of its P-sites of the score lengths are in the ORF's frame than
+  in either other frame, and every codon with reads votes, a tie included.
+  The score lengths are those with a frame-0 share of 0.9 or more in every
+  library, or `--frame-lengths`; if no length passes in every library,
+  `score` stops. Its $p_i$ is the larger of $q_0$ (one clump) and the
+  multinomial P(lead) for the codon's reads (independent reads). On the
+  same data, the frame model calls more ORFs
+  ([Which read lengths](#which-read-lengths)).
 
-**Try it.** One simulated ORF, scored as `score` scores it. Reads come in
-clumps on one nucleotide, so all reads of a clump share a codon and a frame;
-a translated ORF puts a clump in its frame 0 with probability $\pi_0$.
+**Try it.** One simulated ORF, scored as `score` scores it, with one read
+length of frame profile $(\pi_0, (1 - \pi_0)/2, (1 - \pi_0)/2)$. Reads come
+in clumps on one nucleotide, so all reads of a clump share a codon and a
+frame; a translated ORF puts a clump in its frame 0 with probability
+$\pi_0$.
 Background reads have no frame. The last codons can lie inside a host CDS,
 whose reads follow the CDS's frame. The same settings give the same draw;
 *new draw* changes it.
@@ -374,15 +413,16 @@ whose reads follow the CDS's frame. The same settings give the same draw;
 <div class="rk-widget" id="score-explorer"><noscript>This interactive example needs JavaScript.</noscript></div>
 
 *Things to try:* with the defaults (15 voting codons, 20 reads in clumps of
-2), about 7 codons get reads, as in real data at that depth, and `p`
-reaches the cut in about half the draws, as real windows of that size and
-depth do ([Power at uORF depth](#power-at-uorf-depth)); *new draw* shows the
-spread. Tick *null: independent reads*: the same reads give a much smaller
-`p`, because that null takes a clump in one frame for a rare event. Untick
-*translated*: about a quarter of the votes lead, fewer than the null's third,
-because a codon whose clumps land in different frames can tie. Set 5 voting
-codons: at any depth, `min_p` is at least $3^{-5} = 0.0041$. Put 15 codons inside a host CDS: its reads
-fall in the ORF's off-frames, and there the null expects fewer leads.
+2), about 8 codons get reads and about 7 of them vote, and `p` reaches the
+cut in about half the draws, as real windows of that size and depth do
+([Power at uORF depth](#power-at-uorf-depth)); *new draw* shows the spread.
+Untick *translated*: a third of the votes lead, as the null expects; a codon
+whose clumps tie does not vote. Set $\pi_0$ below 0.7: the length has no
+frame, and the frame model gives it no vote. Choose the *count vote*: every
+codon with reads votes, and a tie is a vote that cannot lead. Set 5 voting
+codons: at any depth, `min_p` is at least $3^{-5} = 0.0041$. Put 15 codons
+inside a host CDS: its reads fall in the ORF's off-frames, and there the
+null expects fewer leads.
 
 ## 6. Outputs
 
@@ -398,15 +438,17 @@ Each file is written as `<prefix>.<name>`:
 | `psites.tsv` | `read Name psite length`, one row per alignment with a P-site — every alignment in the length window on a GTF transcript, not only those assigned to a CDS. |
 | `scores.tsv` | One row per scored ORF: `ORF_id Name type start end codons codons_with_reads reads in_frame_share leads expected z p min_p q`. |
 | `decoys.tsv` | The same columns plus `shift` (1 or 2 nt), without `q`. `ORF_id`, `Name` and `type` are the original ORF's; `start` and `end` are the shifted copy's. |
-| `score_stats.tsv` | `libraries`, `frame_lengths` (the score lengths), `orfs_scored`, `decoys_scored`, and `decoys_left_out_cds_frame` (the shifted copies left out in the CDS's frame, see [Decoys](#5-the-codon-lead-score)). |
+| `score_stats.tsv` | `libraries`, `frame_lengths` (the limit of `--frame-lengths`, `NA` without one; with `--frame-model codon`, the score lengths), `orfs_scored`, `decoys_scored`, `decoys_left_out_cds_frame` (the shifted copies left out in the CDS's frame, see [Decoys](#5-the-codon-lead-score)), and with the frame model `frame_model` and `model_lengths`: each read length that votes, with the number of libraries in which it does (`27:6`). |
 
 The columns of `scores.tsv`:
 
 - `codons`: the voting codons, i.e. the ORF's codons without its start codon
   (the stop codon is never part of an ORF).
-- `codons_with_reads`: the voting codons with at least one P-site of the score
-  lengths. These are the votes.
-- `reads`: those P-sites, summed over the libraries.
+- `codons_with_reads`: the votes: the voting codons whose P-sites vote
+  ([step 5](#5-the-codon-lead-score)). A codon with P-sites that do not vote
+  is not counted. With `--frame-model codon`: the voting codons with at
+  least one P-site of the score lengths.
+- `reads`: the P-sites of the votes, summed over the libraries.
 - `in_frame_share`: the share of `reads` in the ORF's frame; `NA` without
   reads.
 - `leads`: the votes that lead. `expected`: $\sum_i p_i$, the leads expected
@@ -429,14 +471,14 @@ groups:
 | not called | `p` above the p cut, `min_p` at or below it | The ORF had enough votes to pass, but too few of them led. |
 | cannot be called | `min_p` above the p cut | Too few codons with reads: the ORF would not pass even if every one led. |
 
-**"Not called" does not mean "not translated".** Translated codons lead nearly
-every time they have reads: 0.89-0.95 of them in CDS windows downsampled to
-uORF depth ([Power at uORF depth](#power-at-uorf-depth)). What limits the calls
-is how many codons have reads. With a median of 2 score-length reads per uORF,
-2,963 of a catalogue of 3,383 uORFs (88%) could not be called in those 6
-libraries; with a median of 9, in a pool of 15 libraries, 2,112 (62%) ([Calls
-and depth](#calls-and-depth)). Report all three groups, not "called" against
-the rest.
+**"Not called" does not mean "not translated".** Translated codons lead in
+nearly every vote: 0.84-0.96 of the votes in CDS windows downsampled to uORF
+depth ([Power at uORF depth](#power-at-uorf-depth)). What limits the calls is
+how many codons vote. With a median of 3 P-sites in the votes of a uORF,
+2,787 of a catalogue of 3,383 uORFs (82%) could not be called in 6
+libraries; with a median of 12, in a pool of 15 libraries, 1,932 (57%)
+([Calls and depth](#calls-and-depth)). Report all three groups, not "called"
+against the rest.
 
 **The best `p` an ORF can reach.** Outside a CDS overlap every vote has
 $p_i = 1/3$, so `min_p` is $3^{-k}$ for $k$ codons with reads. An ORF has at
@@ -446,11 +488,11 @@ most `codons` votes, one fewer than its codons:
 |---|---:|---:|---:|---:|---:|
 | `min_p` | 0.037 | 0.012 | 0.0041 | 0.0014 | 5.1e-5 |
 
-At q < 0.05, the p cut was 0.0016 in the 6 libraries and 0.0057 in the 15: 6
+At q < 0.05, the p cut was 0.0023 in the 6 libraries and 0.0076 in the 15: 6
 and 5 votes, all leading. An ORF of 5 codons or fewer could not be called in
 either, however deep the libraries. Reads clump, so $n$ reads cover fewer than
-$n$ codons: in 15-codon CDS windows, 20 reads covered a median of 7 codons
-([Power at uORF depth](#power-at-uorf-depth)). Inside a CDS overlap $q_0$ is
+$n$ codons: in 15-codon CDS windows, 20 reads covered a median of 8 codons
+([Power at uORF depth](#power-at-uorf-depth)). Inside a CDS overlap $p_i$ is
 not 1/3, and `min_p` is higher or lower.
 
 **A call is about the frame, not the start.** It says that ribosomes elongate
@@ -476,14 +518,14 @@ frame of a codon can lead, a translated ORF takes it, and its shifted copies
 seldom lead. Thus the empirical FDR is conservative when many ORFs are
 translated, and the decoys of the ORFs not called make the better null set.
 A decoy can also read a translated frame that is not in the catalogue. At
-q < 0.05: 13 of 7,675 decoys passed the cut in the 6 libraries, 40 of 7,675 in
-the 15 (empirical FDR 0.048 and 0.045; [Is the null
+q < 0.05: 17 of 7,675 decoys passed the cut in the 6 libraries, 66 of 7,675 in
+the 15 (empirical FDR 0.045 and 0.055; [Is the null
 calibrated?](#is-the-null-calibrated)).
 
 **Pooling.** `score` sums the libraries before it scores them. A pool gives
 more codons with reads, up to the ORF's `codons`, and a translated codon with
 more reads leads more often, but no pool gives an ORF more votes than it has
-codons. With 15 libraries instead of 6, uORF calls went from 83 to 333
+codons. With 15 libraries instead of 6, uORF calls went from 121 to 465
 ([Calls and depth](#calls-and-depth)).
 
 ## Typical workflow
@@ -517,12 +559,11 @@ pitstop score --orfs-prefix out/ctrl_{1,2,3} out/treat_{1,2,3} --out-prefix out/
    library: a difference between conditions that is not biological. Take the
    table from one library, e.g. the deepest, as above.
 2. **Check each library's `frames.tsv` and `stats.tsv`.** With a shared table,
-   `offset` is the same in every library; `frame0` shows how sharp each
-   length's frame is. By default `score` uses the lengths with `frame0` at
-   least 0.9 in every library, so one library with a weaker frame can leave
-   no length; `score` then stops, and `--frame-lengths` gives the lengths
-   that are sharpest in all libraries. `stats.tsv` counts what each step
-   dropped.
+   `offset` is the same in every library; `frame0 frame1 frame2` show how
+   sharp each length's frame is. `score` uses, in each library, the lengths
+   with a frame (clean or two frames), so a length can vote in some
+   libraries only; `score_stats.tsv` lists them (`model_lengths`).
+   `stats.tsv` counts what each step dropped.
 3. **Score once, over every library of the comparison, both conditions.**
    The calls then do not depend on the condition labels. Scoring one
    condition and testing its calls between conditions would favour ORFs with
@@ -531,7 +572,7 @@ pitstop score --orfs-prefix out/ctrl_{1,2,3} out/treat_{1,2,3} --out-prefix out/
 4. **Counts for the tests.** `NumReads` in each library's `orfs.tsv` are the
    counts for a differential test between conditions, e.g. of a uORF's reads
    relative to its CDS's. They count every read length in `--read-lengths` that
-   has an offset, not only the score lengths. `scores.tsv` sorts the ORFs into
+   has an offset, not only the lengths that vote. `scores.tsv` sorts the ORFs into
    called, not called and cannot be called ([Reading the
    results](#reading-the-results)); sum nested ORFs first ([Known
    limits](#known-limits)).
@@ -544,7 +585,7 @@ pitstop score --orfs-prefix out/ctrl_{1,2,3} out/treat_{1,2,3} --out-prefix out/
    `quant`.
 
 On 15 human libraries, `orfs` took 20-72 s and at most 2.5 GB per library,
-and `score` 21-34 s and 0.25-0.42 GB for 6-15 libraries.
+and `score` 13-17 s and 0.6-1.1 GB for 6-15 libraries.
 
 ## Known limits
 
@@ -568,14 +609,13 @@ and `score` 21-34 s and 0.25-0.42 GB for 6-15 libraries.
   peak one vote, so it does not call such a uoORF, but its count holds part of
   the peak.
 - **Inside a CDS, the null is anti-conservative in the far tail.** The null
-  uses the frame profile of all CDSs ([step 5](#5-the-codon-lead-score)), and
-  CDSs differ in how many of their reads fall in their off-frames. This
-  concerns uoORFs and other ORFs inside a CDS, at small `p`. On real data, in
-  10-codon windows in the off-frames of CDSs, p ≤ 0.001 came up 3.5-4.1x as
-  often as expected (p ≤ 0.05: 1.1-1.3x; [Is the null
-  calibrated?](#is-the-null-calibrated)). Each CDS's own frame profile (from
-  its reads outside the window) would remove more than half of the excess at
-  p ≤ 0.001, to 2.3x; part of the rest can be translation in the off-frames.
+  uses each read length's frame profile over all CDSs
+  ([step 5](#5-the-codon-lead-score)), and CDSs differ in how many of their
+  reads fall in their off-frames. This concerns uoORFs and other ORFs inside
+  a CDS, at small `p`. On real data, in 10-codon windows in the off-frames
+  of CDSs, p ≤ 0.001 came up 3.2-4.5x as often as expected (p ≤ 0.05:
+  0.93-1.14x; [Is the null calibrated?](#is-the-null-calibrated)). Part of
+  the excess can be translation in the off-frames.
 - **uoORFs that stop after the CDS stop.** A uoORF starts upstream of the CDS,
   out of frame, and ends in the CDS or after it
   ([step 1](#1-the-orf-table)). One that ends after the CDS stop contains the
@@ -651,7 +691,8 @@ bug; the score below still does not call U4's uoORF.
 also landing inside every ORF span — a harder setting than the counts example
 above, needed to check that an untranslated candidate does not get a free
 pass). The synthetic reads have a weak frame — frame-0 shares of 0.48-0.67 at
-28-30 nt, below the default 0.9 — so the run gives `--frame-lengths 28-30`:
+28-30 nt — so no length has a frame, and the frame model gives no vote. This
+run uses the count vote, `--frame-model codon --frame-lengths 28-30`:
 
 | ORF | type | voting codons | reads | leads | expected | q | called? |
 |---|---|---:|---:|---:|---:|---:|---|
@@ -681,6 +722,27 @@ if every one led) is tiny — 1e-29 and 1e-26 — but their actual `p` is 0.12 a
 codons actually lead. `min_p` is how pitstop reports that gap between
 "could be called" and "was called", instead of leaving it silent.
 
+**Two frames.** The same data with the reads of 28-29 nt in two frames
+(0.47-0.49, 0.43-0.45 and 0.08 of their P-sites in frames 0, 1, 2; 30 nt with
+no frame), scored with the frame model (the default) and with the count vote
+on 28-29 nt:
+
+| ORF | type | votes | leads | expected | q | q, count vote |
+|---|---|---:|---:|---:|---:|---:|
+| U1's uORF | uORF | 20 | 20 | 6.7 | 2.3e-9 | 0.42 |
+| N1's ORF | other | 22 | 20 | 7.3 | 1.2e-7 | 0.74 |
+| U5's uoORF | uoORF | 64 | 39 | 22.6 | 6.2e-5 | 0.42 |
+| U1's untranslated candidate | uORF | 1 | 0 | 0.3 | 1.0 | 1.0 |
+| U1's CTG peak | uORF | 0 | 0 | 0 | 1.0 | 0.42 |
+| U4's uoORF (untranslated) | uoORF | 31 | 0 | 7.5 | 1.0 | 1.0 |
+| U2's uoORF | uoORF | 40 | 16 | 13.9 | 0.46 | 8.6e-4 |
+| U3's uoORF | uoORF | 42 | 14 | 9.3 | 0.12 | 0.95 |
+
+A translated codon's P-sites are now on two nt, so a count splits them
+between frames 0 and 1, and frame 0 seldom leads: the count vote calls only
+U2's uoORF. The frame model counts each pair for frame 0. It calls U1's
+uORF, N1's ORF and U5's uoORF, and none of the untranslated ORFs.
+
 ## Validation on real data
 
 What `orfs` and `score` do on real Ribo-seq libraries, as numbers. The data
@@ -692,10 +754,10 @@ are not shipped with pitstop; the numbers come from its validation runs.
   four experiments (one experiment in two conditions), on a transcriptome
   with one transcript per gene (12,519 with a CDS). Read lengths 18-34 nt.
 - **6 libraries**: the two conditions of one experiment, 3 replicates each.
-  27-28 nt are the only lengths with a frame-0 share of at least 0.9 in all
-  6, so `score` takes them by default. In the 15, no length reaches 0.9 in
-  every library; those runs give `--frame-lengths 27-28`
-  ([Which read lengths](#which-read-lengths)).
+  The frame model votes with 19-21 and 26-29 nt (29 nt in 5 of the 6):
+  0.79-0.84 of the reads in CDS interiors, against 0.48-0.56 at 27-28 nt. In
+  the 15, it votes with 19-30 nt, each length in 2-15 of the libraries:
+  0.62-0.89 of the reads ([Which read lengths](#which-read-lengths)).
 - **The catalogue**: the start scan of [Start sites](starts.md), on the 15
   harringtonine libraries matched to the 15, at the start lengths 26-29 nt
   (`--start-lengths 26-29`): 4,291 ORFs, 3,383 uORFs and 908
@@ -708,51 +770,52 @@ are not shipped with pitstop; the numbers come from its validation runs.
 ### Is the null calibrated?
 
 Windows of 10 codons where no catalogue ORF is, scored as an ORF there would
-be (6 libraries pooled, score lengths): in 5′ UTRs, in 3′ UTRs, and in the
-two off-frames of CDSs. Observed / expected windows at two `p` cuts (for
-5′ UTRs and 3′ UTRs, the range over the three frames of a window), for
-a null that takes a codon's reads as independent (multinomial) and for one
-vote per codon ([step 5](#5-the-codon-lead-score)):
+be (6 libraries pooled): in 5′ UTRs, in 3′ UTRs, and in the two off-frames of
+CDSs. Observed / expected windows at two `p` cuts (for 5′ UTRs and 3′ UTRs,
+the range over the three frames of a window), for the frame model and for
+the count vote at 27-28 nt ([step 5](#5-the-codon-lead-score)):
 
-| Windows | Null | p ≤ 0.05 | p ≤ 0.001 |
+| Windows | Vote | p ≤ 0.05 | p ≤ 0.001 |
 |---|---|---:|---:|
-| 5′ UTRs | multinomial | 314-332 / 72-74 | 9-14 / 0.1 |
-| | one vote | 158-170 / 62-64 | 1-6 / < 0.1 |
-| 3′ UTRs | multinomial | 314-661 / 118-119 | 16-82 / 0.4 |
-| | one vote | 183-457 / 120-123 | 3-37 / 0.1 |
-| CDS frame +1 | multinomial | 14,119 / 1,862 | 2,766 / 54 |
-| | one vote | 5,294 / 3,991 | 264 / 64 |
-| CDS frame +2 | multinomial | 16,913 / 9,328 | 1,077 / 82 |
-| | one vote | 9,091 / 8,022 | 291 / 83 |
+| 5′ UTRs | frame model | 282-316 / 112 | 7-8 / 0.1 |
+| | count vote | 158-170 / 62-64 | 1-6 / < 0.1 |
+| 3′ UTRs | frame model | 346-731 / 212-213 | 15-59 / 0.3 |
+| | count vote | 183-457 / 120-123 | 3-37 / 0.1 |
+| CDS frame +1 | frame model | 6,037 / 6,517 | 240 / 74 |
+| | count vote | 5,294 / 3,991 | 264 / 64 |
+| CDS frame +2 | frame model | 8,120 / 7,140 | 373 / 82 |
+| | count vote | 9,091 / 8,022 | 291 / 83 |
 
-One vote per codon removes much of the excess, but not all of it. 5′ UTRs
-and 3′ UTRs are not clean null sets: they hold translated ORFs that are not
-in the catalogue, and 3′ UTRs have a frame bias of unknown cause (at codons
-with 1 read, 0.31 / 0.36 / 0.34 of the reads in the CDS's frames 0 / 1 / 2,
-against 0.34 / 0.32 / 0.34 in 5′ UTRs). This check cannot tell how much of
-their excess is translation. In CDS off-frames, the null uses the frame
-profile of all CDSs, and CDSs differ ([Known limits](#known-limits)).
+The frame model has more votes in every set, and so more expected calls.
+Outside a CDS its null is exact when the three frames are exchangeable
+([step 5](#5-the-codon-lead-score)), and its excess at p ≤ 0.05 is about
+that of the count vote (2.7x against 2.6x in 5′ UTRs). 5′ UTRs and 3′ UTRs
+are not clean null sets: they hold translated ORFs that are not in the
+catalogue, and 3′ UTRs have a frame bias of unknown cause (at codons with 1
+read, 0.31 / 0.36 / 0.34 of the reads in the CDS's frames 0 / 1 / 2, against
+0.34 / 0.32 / 0.34 in 5′ UTRs). This check cannot tell how much of their
+excess is translation. In CDS off-frames, the null uses each length's frame
+profile over all CDSs, and CDSs differ ([Known limits](#known-limits)).
 
-The decoys have the same far tail. Of the 5,436 decoys with votes in the 6
-libraries, 70 had p ≤ 0.05 (78.2 expected), 27 had p ≤ 0.01 (8.0) and 10 had
-p ≤ 0.001 (0.5); of the 6,605 in the 15 libraries, 126 (136.6), 50 (16.3)
-and 20 (1.1). A decoy of a translated ORF seldom leads
-([Reading the results](#reading-the-results)): the decoys of the 338 ORFs
-that the multinomial null called in the 6 libraries had none at p ≤ 0.05,
-against 15.1 expected. But few ORFs of this catalogue are called, so most of
-its decoys fall on the same 5′ UTRs and CDS off-frames as the null windows,
-and some read a translated frame that is not in the catalogue: in one decoy,
-25 of the 27 codons with reads lead. At the q < 0.05 cut, 13 of 7,675
-decoys passed in the 6 libraries and 40 in the 15: an empirical FDR of 0.048
-and 0.045, at the level of the q cut.
+The decoys have the same far tail. Of the 5,895 decoys with votes in the 6
+libraries, 104 had p ≤ 0.05 (98.7 expected), 32 had p ≤ 0.01 (10.8) and 13
+had p ≤ 0.001 (0.7); of the 6,833 in the 15 libraries, 181 (149.6), 77
+(18.7) and 23 (1.4). A decoy of a translated ORF seldom leads
+([Reading the results](#reading-the-results)). But few ORFs of this
+catalogue are called, so most of its decoys fall on the same 5′ UTRs and
+CDS off-frames as the null windows, and some read a translated frame that
+is not in the catalogue. At the q < 0.05 cut, 17 of 7,675 decoys passed in
+the 6 libraries and 66 in the 15: an empirical FDR of 0.045 and 0.055, near
+the level of the q cut.
 
 ### Power at uORF depth
 
 How many reads does a translated uORF need to be called? Windows of 6-50
 codons, each a vote, in the reading frame of annotated CDSs, which are
 translated, were cut to 5-320 reads by drawing reads without replacement (so
-the clumps stay), and scored as uORFs against the p cut of the 6 libraries
-(0.0016). The share of windows called:
+the clumps stay; each read keeps its library and length), and scored as
+uORFs against the p cut of the 6 libraries (0.0023). The share of windows
+called:
 
 <figure markdown="span">
   ![Heatmap of the share of CDS windows called, by voting codons (6-50) and reads (5-320): 0 at 5 reads, rising with both; about 0.5 at 15 codons and 20 reads, 0.8 or more from 20 codons and 40 reads](img/power.svg)
@@ -762,48 +825,47 @@ the clumps stay), and scored as uORFs against the p cut of the 6 libraries
 
     | Voting codons \ reads | 5 | 10 | 20 | 40 | 80 | 160 | 320 |
     |---|---:|---:|---:|---:|---:|---:|---:|
-    | 6 | 0 | 0.02 | 0.07 | 0.18 | 0.33 | 0.46 | 0.54 |
-    | 10 | 0 | 0.09 | 0.27 | 0.51 | 0.61 | 0.76 | 0.88 |
-    | 15 | 0 | 0.20 | 0.46 | 0.74 | 0.84 | 0.90 | 0.96 |
-    | 20 | 0 | 0.28 | 0.60 | 0.84 | 0.94 | 0.98 | 0.98 |
-    | 30 | 0 | 0.37 | 0.76 | 0.91 | 0.97 | 0.99 | 0.98 |
-    | 50 | 0 | 0.44 | 0.84 | 0.94 | 0.99 | 1.00 | 1.00 |
+    | 6 | 0 | 0.02 | 0.10 | 0.28 | 0.43 | 0.59 | 0.69 |
+    | 10 | 0 | 0.10 | 0.36 | 0.59 | 0.75 | 0.82 | 0.89 |
+    | 15 | 0 | 0.20 | 0.48 | 0.78 | 0.90 | 0.96 | 0.99 |
+    | 20 | 0 | 0.25 | 0.60 | 0.82 | 0.94 | 0.98 | 1.00 |
+    | 30 | 0 | 0.31 | 0.74 | 0.92 | 0.99 | 0.99 | 1.00 |
+    | 50 | 0 | 0.41 | 0.80 | 0.96 | 0.99 | 0.99 | 1.00 |
 
 A uORF with 15 voting codons needs about 20 reads to be called half the time;
 80% needs about 20 codons and 40 reads, or 15 codons and 80. At every size
-and depth, 0.89-0.95 of the codons with reads lead, so the limit is the
-number of codons with reads: 20 reads cover a median of 7 of 15 codons, and 6
-votes that all lead are needed.
+and depth, 0.84-0.96 of the votes lead, so the limit is the number of votes:
+20 reads give a median of 8 votes in 15 codons, and 6 votes that all lead
+are needed.
 
 Applied to the catalogue, a uORF's **power** is the share of CDS windows with
-its codons and reads that are called. 2,963 of the 3,383 uORFs cannot be
+its codons and reads that are called. 2,787 of the 3,383 uORFs cannot be
 called at all (`min_p` above the cut), and if every uORF were translated as
-CDSs are, 395 calls would be expected; 83 were made. Of the 189 uORFs with a
-power of at least 0.8, 50 were called. The 139 others had fewer leading
-codons (a median of 0.53 of the codons with reads, against 0.87) and a lower
-in-frame share (0.48 against 0.89).
+CDSs are, 525 calls would be expected; 121 were made. Of the 293 uORFs with
+a power of at least 0.8, 92 were called. The 201 others had fewer leading
+votes (a median of 0.50 of the votes, against 0.84) and a lower in-frame
+share (0.43 against 0.80).
 
 ### Calls and depth
 
-The same catalogue, scored on the 6 libraries and on the 15 (both at 27-28
-nt):
+The same catalogue, scored on the 6 libraries and on the 15:
 
 | | 6 libraries | 15 libraries |
 |---|---:|---:|
-| p cut (largest `p` with q < 0.05) | 0.0016 | 0.0057 |
+| p cut (largest `p` with q < 0.05) | 0.0023 | 0.0076 |
 | Votes needed, all leading | 6 | 5 |
-| uORFs with no reads (of 3,383) | 962 | 403 |
-| uORF reads, median | 2 | 9 |
-| uORFs that cannot be called | 2,963 | 2,112 |
-| uORFs called | 83 | 333 |
-| uoORFs called (of 909) | 67 | 160 |
-| Decoys at the cut (of 7,675) | 13 | 40 |
-| Empirical FDR at the cut | 0.048 | 0.045 |
+| uORFs with no votes (of 3,383) | 770 | 323 |
+| P-sites in the votes of a uORF, median | 3 | 12 |
+| uORFs that cannot be called | 2,787 | 1,932 |
+| uORFs called | 121 | 465 |
+| uoORFs called (of 909) | 90 | 202 |
+| Decoys at the cut (of 7,675) | 17 | 66 |
+| Empirical FDR at the cut | 0.045 | 0.055 |
 
-With 2.5 times the libraries, the score called 4 times the uORFs and 2.4
-times the uoORFs, and the decoys stayed at the level of the q cut. 139 of the
-150 calls of the 6 libraries were also calls of the 15; the other 11 had a
-median `q` of 0.18 there.
+With 2.5 times the libraries, the score called 3.8 times the uORFs and 2.2
+times the uoORFs, and the decoys stayed near the level of the q cut. 202 of
+the 211 calls of the 6 libraries were also calls of the 15; the other 9 had
+a median `q` of 0.16 there.
 
 ### Which read lengths
 
@@ -815,24 +877,23 @@ the 6 libraries:
 | lowest | 0.59 | 0.75 | 0.85 | 0.73 | 0.66 | 0.65 | 0.62 | 0.47 | 0.71 | 0.90 | 0.91 | 0.64 | 0.44 | 0.38 | 0.38 | 0.33 | 0.35 |
 | highest | 0.63 | 0.82 | 0.90 | 0.78 | 0.69 | 0.68 | 0.65 | 0.55 | 0.75 | 0.93 | 0.94 | 0.76 | 0.56 | 0.46 | 0.43 | 0.39 | 0.38 |
 
-27-28 nt hold 56% of the reads in the 15 libraries. More score lengths add
-reads, but not calls (15 libraries):
+27-28 nt hold 56% of the reads in the 15 libraries; the lengths of the
+frame model, 81%. On the 15 libraries, the frame model against the same
+model limited to 27-28 nt and against the count vote at 27-28 nt:
 
-| Score lengths | uORF reads, median | uORF calls | uoORF calls | Calls lost / new against 27-28 | Decoys at the cut |
+| Vote | P-sites in the votes of a uORF, median | uORF calls | uoORF calls | Calls lost / new against the frame model | Decoys at the cut |
 |---|---:|---:|---:|---:|---:|
-| 27-28 | 9 | 333 | 160 | - | 40 |
-| 26-28 | 11 | 342 | 143 | 90 / 82 | 33 |
-| 26-29 | 12 | 351 | 142 | 100 / 100 | 32 |
-| 24-29 | 14 | 318 | 114 | 144 / 83 | 32 |
-| 18-30 | 16 | 314 | 105 | 159 / 85 | 27 |
-| 28 | 4 | 114 | 92 | 308 / 21 | 13 |
+| frame model | 12 | 465 | 202 | - | 66 |
+| frame model, `--frame-lengths 27-28` | 8 | 427 | 196 | 124 / 80 | 56 |
+| count vote, 27-28 nt | 9 | 333 | 160 | 209 / 35 | 40 |
 
-The added reads go mostly to codons that already have reads: the median
-number of votes per uORF goes from 4 to 5 at most. And they have a weaker
-frame: in the called uORFs, the median share of leading codons goes from
-0.88 to 0.81, and the uoORF calls go down. Fewer lengths lose calls: without
-27 nt, whose frame is weaker in one of the five pools (frame-0 share
-0.80-0.83, against up to 0.93), 308 of the 493 calls are lost.
+Most of the gain over the count vote comes at the same lengths (333 to 427
+uORF calls), where the two votes differ mainly in ties: a codon whose
+P-sites tie does not vote, where the count vote gives it a vote that cannot
+lead. The other lengths add reads mostly to codons
+that already vote (a median of 4 votes per uORF in all three), and change
+about a fifth of the calls. The decoys at the cut go up with the calls:
+an empirical FDR of 0.055, against 0.045 for the count vote.
 
 ### Start evidence is not frame evidence
 
@@ -843,14 +904,14 @@ called (6 libraries):
 
 | uORF power | uORFs | Called |
 |---|---:|---:|
-| below 0.2 | 2,767 | 2 |
-| 0.2-0.5 | 239 | 12 |
-| 0.5-0.8 | 188 | 19 |
-| 0.8 or more | 189 | 50 (26%) |
+| below 0.2 | 2,627 | 2 |
+| 0.2-0.5 | 234 | 6 |
+| 0.5-0.8 | 229 | 21 |
+| 0.8 or more | 293 | 92 (31%) |
 
 If these uORFs were translated as CDSs are, 80% or more of the last row would
-be called. The 139 not called have reads, but fewer than half of them in the
-uORF's frame (median in-frame share 0.48, against 0.89 in the called). Part
+be called. The 201 not called have reads, but fewer than half of them in the
+uORF's frame (median in-frame share 0.43, against 0.80 in the called). Part
 of the gap can be false start calls, which the scan estimates to be more
 frequent among deep 5′ UTR starts (26%, 95% interval 7-64%;
 [Start sites](starts.md#reading-the-results)). A start call says that
@@ -869,9 +930,9 @@ start scan does not test it, because the reference genome has CUC there.
 - **Counts.** `orfs` counts the peak for the ORF that starts at the CUG: 860
   reads over the 6 libraries, 0.5-1.4% of the CDS's reads per library. A
   count alone makes this ORF look translated.
-- **Frame.** Only 2.3% of the ORF's score-length P-sites are in its frame
-  (3.7% in the 15 libraries); the rest follow the CDS, which the ORF
-  overlaps. `p` is 0.87 in the 6 libraries and 0.92 in the 15, `q` 1 in
+- **Frame.** Only 2.9% of the P-sites in the ORF's votes are in its frame
+  (4.1% in the 15 libraries); the rest follow the CDS, which the ORF
+  overlaps. `p` is 0.89 in the 6 libraries and 0.95 in the 15, `q` 1 in
   both: not called.
 - **Start.** Harringtonine raises the AUG peak but not the CUG's: with it,
   the AUG has 11-18 times the CUG's P-sites (5,450 against 502, and 843
@@ -928,7 +989,7 @@ or CDSs ([Method, Determinism](method.md#determinism)). On real data:
   of the other reads, moved counts by 0.032 reads or less.
 - Taking the 650 transcripts without reads in the 6 libraries out of the
   GTF moved 1 of 271,320 rows by more than 0.5 reads, by 0.50 reads.
-  `p` in the pooled `scores.tsv` moved by 2e-7 or less.
+  `p` in the pooled `scores.tsv` moved by 2.2e-6 or less.
 
 Compare such runs with a tolerance, not byte for byte.
 

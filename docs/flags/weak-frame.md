@@ -56,9 +56,11 @@ frames (`two_frame_share` in `summary.tsv`).
    - Most of the reads that are not clean are in lengths with two frames,
      and untemplated 5′ nt does not fail: the 5′ ends of each length are in
      two groups, 1 nt apart. No rule for each read tells the two groups
-     apart, so there is no fix for this library. At the start codons,
-     `pitstop starts` anchors a length that is split there too on the two
-     nucleotides ([mixed lengths](mixed-lengths.md)).
+     apart, so there is no fix for this library. `pitstop score` uses these
+     lengths: it scores each codon by the frame profile of each length, so
+     the P-sites of a ribosome on the two nucleotides count for one frame.
+     At the start codons, `pitstop starts` anchors a length that is split
+     there too on the two nucleotides ([mixed lengths](mixed-lengths.md)).
 2. If no other flag explains it, check the preprocessing: the adapter, and
    every nucleotide that the library kit adds to the insert ([Preparing the
    reads](../workflows/reads.md#before-the-alignment)).

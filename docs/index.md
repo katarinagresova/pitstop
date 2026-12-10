@@ -109,10 +109,11 @@ simulation alone.
 3. **EM with a frame term.** As above, but P(read | ORF) also depends on how
    often the read length lands in that ORF's frame, so reads shared with the
    CDS split by frame as well as by density.
-4. **Codon lead score.** Per ORF, each codon (its start excluded) votes
-   whether more of its reads are in the ORF's frame than in either other
-   frame; the score is how unlikely that many leads are if the ORF were not
-   translated, against a null that accounts for a host CDS's own frame bleed.
+4. **Codon lead score.** Per ORF, each codon (its start excluded) votes for
+   the frame its reads make most likely, from the frame profile of each read
+   length with a frame; the score is how unlikely that many votes for the
+   ORF's frame are if the ORF were not translated, against a null that
+   accounts for a host CDS's own frame bleed.
 
 `starts` adds:
 

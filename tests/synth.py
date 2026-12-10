@@ -264,12 +264,14 @@ def outside_id(txs, orfs, name, p):
     return f"{name}:5UTR" if p < tx["cds_start"] else f"{name}:3UTR"
 
 
-def make_orf_dataset(directory, seed=2, background_under_orfs=False):
+def make_orf_dataset(directory, seed=2, background_under_orfs=False, offsets=None):
     """Reference, BAM and ORF table (with rows to drop, and U2's CDS listed as U2_main).
     truth[component] = reads drawn from it whose P-site at the phase-0 offset (12) is in it
     (ORF: its span; outside component: its positions); the rest are counted in truth["leaked"].
     background_under_orfs: background over every position, as for the score; truth then counts
-    the background drawn under ORFs as leaked."""
+    the background drawn under ORFs as leaked. offsets: {length: [(offset, probability)]} in place of
+    PLANTED (offset 12 is frame 0, 11 frame 1, 13 frame 2)."""
+    planted = offsets or PLANTED
     rng = np.random.default_rng(seed)
     txs, orfs = build_orf_transcripts(rng)
     genome, pos = [], 0
@@ -291,8 +293,8 @@ def make_orf_dataset(directory, seed=2, background_under_orfs=False):
     truth, reads = {}, []
     for comp, name, p in sources:
         seq = txs[name]["seq"]
-        length = rng.choice(list(PLANTED))
-        ds, ps = zip(*PLANTED[length])
+        length = rng.choice(list(planted))
+        ds, ps = zip(*planted[length])
         pos5 = p - rng.choice(ds, p=ps)
         if pos5 < 0 or pos5 + length > len(seq):
             continue

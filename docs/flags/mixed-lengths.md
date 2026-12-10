@@ -39,8 +39,9 @@ anchor at the starts.
   library, so a mixed length can be a start length. Its `lengths.tsv` shows
   the pair (`start_peak`, `beside_nt`, `pair`) and the move (`shift`).
   `--start-lengths` overrides the choice of the start lengths.
-- **Counts and frame evidence.** Use the clean lengths, mixed or not. Their
-  frame in the CDS decides.
+- **Counts and frame evidence.** Their frame in the CDS decides, mixed or
+  not. `score` uses the clean lengths and the lengths with two frames, each
+  by its frame profile.
 - If the flag [untemplated 5′ nt](untemplated.md) fails, the added nucleotide
   can make the second group. Inspect the repaired BAM, or align again with
   soft clips.

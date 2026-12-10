@@ -142,10 +142,9 @@ pitstop score --orfs-prefix out/ctrl_1 out/ctrl_2 out/ctrl_3 --out-prefix out/al
 
 `scores.tsv` has a p- and q-value per ORF: do its codons have more reads in
 the ORF's frame than in the other two? `score` sums the libraries, so score
-all replicates together. It uses the read lengths with a sharp frame in every
-library (frame 0 share of 0.9 or more in `frames.tsv`). If no length passes
-in every library, `score` stops: give `--frame-lengths` with the sharpest
-lengths.
+all replicates together. In each library it uses the read lengths with a
+frame in `frames.tsv` (clean or two frames, as in `inspect`), each by its
+frame profile; `score_stats.tsv` lists them.
 
 ## What to use
 
