@@ -89,6 +89,13 @@ Each read name counts as one read, however many alignments it has. Reads
 outside `--read-lengths`, and alignments to transcripts without a valid CDS, are
 set aside before offsets are estimated.
 
+`--qc-read-lengths` (default `--read-lengths`; it must contain them) gives more
+lengths offsets, for `qc.tsv` only. Their offsets come from a second estimate,
+over all of `--qc-read-lengths` (or from `--offsets`); the offsets of
+`--read-lengths` come from `--read-lengths` alone, as without the option. Reads
+outside `--read-lengths` are never counted: no output other than `offsets.tsv`
+(more rows) and `qc.tsv` (more regions) changes.
+
 ## 3. P-site offsets
 
 ### Offsets, phases and the codon frame
@@ -159,7 +166,8 @@ three phases.
 
 ### What `offsets.tsv` reports
 
-One row per (length, phase): `offset`, `support` (weighted reads that cover the
+One row per (length, phase), at every length of `--qc-read-lengths` (default
+`--read-lengths`): `offset`, `support` (weighted reads that cover the
 first nt of the start codon or of the last sense codon), `z` and `reads`.
 
 `z` says how firmly the data pin this phase's offset. Windows next to each other
@@ -338,7 +346,7 @@ Each file is written as `<prefix>.<name>`, with the prefix from `--out-prefix`:
 | `ties.tsv` | CDSs that no read tells apart. |
 | `stats.tsv` | Reads left after each filter, EM steps and log-likelihood. |
 | `psites.tsv` | `read Name psite length`, one row per alignment whose P-site is in a CDS ([step 4](#4-assignment)): `psite` is the 0-based transcript position of the P-site's first nt, always the first nt of a codon of the CDS, and `length` is the footprint length. A read with several such alignments has a row for each. |
-| `qc.tsv` | `length region phase reads`, for QC plots of read length, P-site region and frame. Every read with an acceptable alignment counts once (the rows sum to `reads_cigar_ok`), at its footprint length, at every length; it is split evenly over its alignments to transcripts with a CDS, or over all its alignments if it has none. `region` is where the P-site is: `5UTR`, `CDS` ([step 4](#4-assignment): start codon to last sense codon) or `3UTR` (the stop codon and after); `NA` without a CDS, outside `--read-lengths` or without an offset. `phase` is the 5′ end's (5′ end − CDS start) mod 3, as in `offsets.tsv`, if the 5′ end is in the CDS; else `NA`. |
+| `qc.tsv` | `length region phase reads`, for QC plots of read length, P-site region and frame. Every read with an acceptable alignment counts once (the rows sum to `reads_cigar_ok`), at its footprint length, at every length; it is split evenly over its alignments to transcripts with a CDS, or over all its alignments if it has none. `region` is where the P-site is: `5UTR`, `CDS` ([step 4](#4-assignment): start codon to last sense codon) or `3UTR` (the stop codon and after); `NA` without a CDS, outside `--qc-read-lengths` (default `--read-lengths`) or without an offset. `phase` is the 5′ end's (5′ end − CDS start) mod 3, as in `offsets.tsv`, if the 5′ end is in the CDS; else `NA`. |
 
 `NumReads` sums to `reads_assigned`. `ritpm` is the density, scaled to sum to
 one million:

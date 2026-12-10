@@ -141,10 +141,11 @@ def tie_groups(unique, classes):
 def qc_table(aln, anno, lengths, has_off, psite_in_cds, psite):
     """Reads per read length, P-site region and 5' end phase (qc.tsv), every read of `aln` once: split evenly
     over its alignments to transcripts with a CDS or, if it has none, over all its alignments.
+    lengths: the QC read lengths (quant's --qc-read-lengths, default --read-lengths).
     has_off, psite_in_cds, psite: assign() on the alignments of `aln` to a transcript with a CDS at a length
     in `lengths`, in their order in `aln`.
       region  where the P-site is: 5UTR, CDS (start codon to last sense codon) or 3UTR (the stop codon
-              and after); NA without a CDS, at a length outside `lengths` or without an offset
+              and after); NA without a CDS, at a length outside the QC read lengths or without an offset
       phase   (5' end - CDS start) mod 3, as in offsets.tsv, if the 5' end is in the CDS; else NA"""
     has_cds = np.zeros(aln.n_reads, dtype=bool)
     has_cds[aln.read[aln.tx >= 0]] = True
@@ -170,27 +171,41 @@ def qc_table(aln, anno, lengths, has_off, psite_in_cds, psite):
 
 
 def quantify(bam_path, gtf, fasta, lengths, out_prefix, offsets_path=None, min_support=30,
-             tol=1e-3, max_iter=100_000):
+             tol=1e-3, max_iter=100_000, qc_lengths=None):
+    """qc_lengths: read lengths that get offsets and a qc.tsv region (default `lengths`); it must contain
+    `lengths`. Only `lengths` are counted: the other outputs, and the offsets of `lengths`, are as without it."""
+    lo, hi = lengths
+    qlo, qhi = lengths if qc_lengths is None else qc_lengths
+    if qlo > lo or qhi < hi:
+        raise ValueError(f"the QC read lengths {qlo}-{qhi} do not contain the read lengths {lo}-{hi}")
     stats = {}
     anno = annotation.load_annotation(gtf, fasta)
     stats.update({f"annotation_{k}": v for k, v in anno.stats.items()})
     aln = bam.read_bam(bam_path, anno, stats)
     bam_aln = aln
 
-    lo, hi = lengths
-    aln = aln.subset((aln.length >= lo) & (aln.length <= hi))
-    stats["reads_in_length_window"] = aln.count_reads()
+    aln = aln.subset((aln.length >= qlo) & (aln.length <= qhi))
+    counted = (aln.length >= lo) & (aln.length <= hi)
+    stats["reads_in_length_window"] = aln.subset(counted).count_reads()
     aln = aln.subset(aln.tx >= 0)
-    stats["reads_on_cds_transcript"] = aln.count_reads()
+    counted = (aln.length >= lo) & (aln.length <= hi)
+    stats["reads_on_cds_transcript"] = aln.subset(counted).count_reads()
 
     if offsets_path is None:
-        offsets_df = offsets.estimate_offsets(aln, anno, lengths, min_support)
+        offsets_df = offsets.estimate_offsets(aln.subset(counted), anno, lengths, min_support)
+        if (qlo, qhi) != (lo, hi):
+            # a second estimate, not one over the QC lengths: read_weights counts a read's alignments in the
+            # subset, and a 5' soft clip can put one read's alignments on both sides of the counted lengths
+            qc_df = offsets.estimate_offsets(aln, anno, (qlo, qhi), min_support)
+            offsets_df = pd.concat([offsets_df, qc_df[~qc_df["length"].between(lo, hi)]]).sort_values(
+                ["length", "phase"], ignore_index=True)
     else:
         offsets_df = offsets.read_offsets(offsets_path)
-    table = offsets.lookup(offsets_df, lengths)
-    has_off, in_cds, psite = assign(aln, anno, table, lengths)
-    qc = qc_table(bam_aln, anno, lengths, has_off, in_cds, psite)
+    table = offsets.lookup(offsets_df, (qlo, qhi))
+    has_off, in_cds, psite = assign(aln, anno, table, (qlo, qhi))
+    qc = qc_table(bam_aln, anno, (qlo, qhi), has_off, in_cds, psite)
     del bam_aln   # only qc_table needs every alignment
+    aln, has_off, in_cds, psite = aln.subset(counted), has_off[counted], in_cds[counted], psite[counted]
     stats["reads_with_offset"] = aln.subset(has_off).count_reads()
     psite = psite[in_cds]
     aln = aln.subset(in_cds)

@@ -175,15 +175,19 @@ Inputs:
 - `--gtf` / `--fasta`: the annotation and its genome. Transcript lengths must
   match the BAM header.
 - `--read-lengths`: footprint lengths to use (required).
+- `--qc-read-lengths`: footprint lengths that get offsets and a `qc.tsv`
+  region (default: `--read-lengths`; must contain them), e.g. to plot QC over
+  more lengths than are counted. Only `--read-lengths` are counted: the other
+  outputs, and the offsets of `--read-lengths`, are the same as without it.
 
 | Output | Content |
 |---|---|
 | `<prefix>.quant.tsv` | `Name Length EffectiveLength ritpm NumReads`, one row per CDS, sorted by Name. `Length` = CDS without the stop codon. `NumReads` = expected reads; they sum to the assigned reads. `ritpm` = reads per nt, scaled to sum to 1e6. `NA` where no read is compatible. |
-| `<prefix>.offsets.tsv` | per (length, phase): `offset` (nt from the 5' end to the P-site codon), `support` (reads covering the first nt of the start codon or of the last sense codon; a read with n alignments counts 1/n), `z` (how firmly the data pin this phase's offset: score lead of the chosen window over the best window that gives this phase another offset, divided by the square root of the reads the two disagree on; below about 4 = weakly determined), `reads` |
+| `<prefix>.offsets.tsv` | per (length, phase), at every length of `--qc-read-lengths` (default `--read-lengths`): `offset` (nt from the 5' end to the P-site codon), `support` (reads covering the first nt of the start codon or of the last sense codon; a read with n alignments counts 1/n), `z` (how firmly the data pin this phase's offset: score lead of the chosen window over the best window that gives this phase another offset, divided by the square root of the reads the two disagree on; below about 4 = weakly determined), `reads` |
 | `<prefix>.ties.tsv` | `Name tie_group`: CDSs that no read tells apart (e.g. identical paralogs). Their split comes from the model, not from the data: equally long CDSs keep the EM's even start, otherwise the shortest gets almost all the reads. |
 | `<prefix>.stats.tsv` | reads left after each filter, EM steps and log-likelihood |
 | `<prefix>.psites.tsv` | `read Name psite length`, one row per alignment assigned to a CDS: `psite` is the 0-based transcript position of the P-site's first nt |
-| `<prefix>.qc.tsv` | `length region phase reads`, for QC plots: every read once, at its footprint length, split evenly over its alignments to transcripts with a CDS (over all its alignments if it has none). `region` = where the P-site is: `5UTR`, `CDS` or `3UTR` (the stop codon and after); `NA` without a CDS, outside `--read-lengths` or without an offset. `phase` = (5' end − CDS start) mod 3, as in `offsets.tsv`, if the 5' end is in the CDS; else `NA`. At every read length. |
+| `<prefix>.qc.tsv` | `length region phase reads`, for QC plots: every read once, at its footprint length, split evenly over its alignments to transcripts with a CDS (over all its alignments if it has none). `region` = where the P-site is: `5UTR`, `CDS` or `3UTR` (the stop codon and after); `NA` without a CDS, outside `--qc-read-lengths` (default `--read-lengths`) or without an offset. `phase` = (5' end − CDS start) mod 3, as in `offsets.tsv`, if the 5' end is in the CDS; else `NA`. At every read length. |
 
 ## ORFs other than the CDS: `orfs` and `score`
 

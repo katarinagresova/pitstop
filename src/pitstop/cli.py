@@ -60,6 +60,9 @@ def main(argv=None):
                         "<prefix>.repair.tsv")
     q = sub.add_parser("quant", help="P-site offsets and CDS quantification from a transcriptome BAM")
     add_shared(q, "quant.tsv, .offsets.tsv, .ties.tsv, .stats.tsv, .psites.tsv, .qc.tsv")
+    q.add_argument("--qc-read-lengths", type=read_lengths, metavar="LO-HI",
+                   help="read lengths that get offsets and a qc.tsv region (default: --read-lengths; must contain "
+                        "them). Only --read-lengths are counted")
     o = sub.add_parser("orfs", help="reads per ORF in its reading frame (one P-site offset per read length), "
                                     "and outside the ORFs per transcript")
     add_shared(o, "orfs.tsv, .frames.tsv, .codons.tsv, .offsets.tsv, .ties.tsv, .stats.tsv, "
@@ -120,7 +123,7 @@ def main(argv=None):
         repair.run(a.bam, a.gtf, a.fasta, a.out_prefix)
     elif a.command == "quant":
         quantify(a.bam, a.gtf, a.fasta, a.read_lengths, a.out_prefix, offsets_path=a.offsets,
-                 min_support=a.min_offset_support, tol=a.tol, max_iter=a.max_iter)
+                 min_support=a.min_offset_support, tol=a.tol, max_iter=a.max_iter, qc_lengths=a.qc_read_lengths)
     elif a.command == "orfs":
         orfs.run(a.bam, a.gtf, a.fasta, a.read_lengths, a.out_prefix, orfs_path=a.orfs, offsets_path=a.offsets,
                  min_support=a.min_offset_support, tol=a.tol, max_iter=a.max_iter)
