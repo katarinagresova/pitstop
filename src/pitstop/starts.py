@@ -54,14 +54,22 @@ windows in the codons 1-10 of the called starts (RAISED: run-off, as after an an
 and the starts are called again. <prefix>.false_calls.tsv: per class and bin of expected reads, the false calls that
 the null windows of the bin expect at the p cut of the class, and their share of the calls. In a bin, that share
 of the null windows does not fall with a stricter cut (real data): a q from the null windows per class and bin would
-accept or reject most of a bin, so q stays BH and the false share is given per bin.
+accept or reject most of a bin, so q stays BH, and the calls of a bin whose false share is above max_false_share
+(MAX_FALSE_SHARE) are dropped (starts.tsv false_share: the share of the candidate's bin).
+
+The peak. A window of 4 nt also holds nt 0 of the codons 1 and 2 nt before and 1 nt after the start codon. A
+harringtonine peak on one of them (a queue behind a pause, or a start that is not a start codon) gives the window a
+small p. So a start passes only with its peak on nt 0 (starts.tsv peak_nt): nt 0 has the most harringtonine P-sites of
+the window, with the pair lengths' P-sites at nt 1 counted at nt 0 (the calibration puts their start peak on nt 0
+and 1). A null window counts as a false call only with its peak on nt 0 too.
 
 Candidates: the starts of an ORF table and the annotated starts, or a scan: each start codon (of the chosen
 start codons, default START_CODONS) with harringtonine reads in its window (BH counts every such start codon of
 the class: the others have p = 1). Null codons stay clear of all START_CODONS, whichever are chosen.
 The codons 1-10 of an annotated start are not called. Then the scan calls starts in the order of p:
-a start with q < fdr (FDR) is called if no called start stops it, and it stops the candidates within 8 nt
-and in its codons 1-10 (harringtonine raises them). Each called start gives an ORF to its first
+a start with q < fdr (FDR) and its peak on nt 0 is called if no called start stops it, and it stops the candidates within 8 nt
+and in its codons 1-10 (harringtonine raises them). Then the calls in the bins with a false share above
+max_false_share are dropped; they still stop their neighbours (the same reads). Each called start gives an ORF to its first
 in-frame stop, typed against the annotated CDS. The catalogue is the uORFs and uoORFs of the called
 starts and every annotated CDS.
 
@@ -115,15 +123,18 @@ PAIR_DISTANCE = 0.4  # pairs: a read-length distance this large or larger means 
                      # digestion were at 0.01-0.33, pairs of another digestion at 0.56-0.78)
 CODON_COLUMNS = ["class", "codon", "tests", "test_share", "called", "call_share"]
 FALSE_COLUMNS = ["class", "expected_from", "expected_to", "tests", "calls", "p_cut", "null_windows", "null_at_cut",
-                 "expected_false", "false_share", "false_share_low", "false_share_high"]   # false_calls.tsv
+                 "expected_false", "false_share", "false_share_low", "false_share_high", "kept"]   # false_calls.tsv
 INTERVAL = 0.95      # false_calls.tsv: the interval of the false share (Clopper-Pearson for the null windows' share)
 STARTS_COLUMNS = ["Name", "start", "codon", "region", "class", "frame", "ORF_id", "harringtonine", "elongation",
-                  "expected", "enrichment", "p", "typical_p", "q", "multimapped", "shoulder"]
+                  "expected", "enrichment", "p", "typical_p", "q", "peak_nt", "false_share", "multimapped",
+                  "shoulder"]
 SCAN_COLUMNS = ["called", "stopped_by", "end", "type"]   # starts.tsv of a scan: STARTS_COLUMNS, then these
 ORF_COLUMNS = ["ORF_id", "Name", "start", "end", "type", "start_codon", "harringtonine", "elongation", "expected",
                "enrichment", "p", "q", "shoulder"]       # start_orfs.tsv, catalogue.tsv
 STRIDE = WIN[1] - WIN[0]   # one null codon per window width for the null windows: they do not overlap
+PEAK_ORDER = sorted(range(*WIN), key=lambda k: (abs(k), -k))   # a window's nt by tie order: 0, 1, -1, 2
 FDR = 0.05           # the BH cut of a call
+MAX_FALSE_SHARE = 0.1   # the calls of a class and bin of expected reads with a larger false share are dropped
 MAX_MULTI = 0.5      # null windows: multimapped share of the window's reads below this
 PRIOR_READS = 10     # pseudo-reads: transcript scale at the global scale, bin factor at 1
 PRIOR_NT = 100       # pseudo-nt at the region's mean elongation density, per transcript and region
@@ -277,6 +288,18 @@ def shoulder(pools, pos):
         e = sum(window_sums(pl.e, pos, win) for pl in pools)
         return np.log2((h + 1) / (e + 1))
     return log_ratio(SHOULDER) - log_ratio(BEFORE)
+
+
+def peak_nt(pools, pos):
+    """Per window at pos: its nt (from the first nt of the start codon) with the most harringtonine P-sites of the
+    pools, with the pair lengths' P-sites at nt 1 counted at nt 0 (the calibration puts a pair length's start peak on
+    nt 0 and 1). Ties go by PEAK_ORDER: nt 0 first, then the nearer nt."""
+    pools = list(pools)
+    h = np.stack([sum(pl.h[pos + k] for pl in pools) for k in PEAK_ORDER]).astype(np.int64)
+    split = sum(np.searchsorted(pl.pair, pos + 1, "right") - np.searchsorted(pl.pair, pos + 1) for pl in pools)
+    h[PEAK_ORDER.index(0)] += split
+    h[PEAK_ORDER.index(1)] -= split
+    return np.array(PEAK_ORDER)[h.argmax(axis=0)]
 
 
 def bin_index(region, dist):
@@ -535,6 +558,7 @@ class Pool:
     s: np.ndarray = None    # scale per transcript
     dens: np.ndarray = None  # prior mean elongation reads per nt, per (transcript, zone)
     a: np.ndarray = None    # prior shape per region (inf: no spread)
+    pair: np.ndarray = None  # the flat positions of the pair lengths' harringtonine P-sites (in h too), sorted
 
 
 def moments_nb(h, m, base_var):
@@ -773,24 +797,28 @@ def class_q(p, cls, n_tests):
     return q
 
 
-def class_stats(q, cls, n_tests, fdr):
-    """Per class: its tests, candidates and q < fdr."""
+def class_stats(q, cls, n_tests, fdr, peak):
+    """Per class: its tests, candidates, q < fdr, and of those the ones with their peak (peak_nt) not on nt 0."""
     stats = {}
     for c, name in enumerate(CLASSES):
         k = cls == c
         if k.any():
             stats.update({f"tests {name}": int(n_tests[c]), f"candidates {name}": int(k.sum()),
-                          f"q<{fdr:g} {name}": int((q[k] < fdr).sum())})
+                          f"q<{fdr:g} {name}": int((q[k] < fdr).sum()),
+                          f"peak_off_start {name}": int(((q[k] < fdr) & (peak[k] != 0)).sum())})
     return stats
 
 
-def false_calls(p, q, m, cls, called, test_m, null_p, null_m, null_region, fdr):
+def false_calls(p, q, m, cls, called, test_m, null_p, null_m, null_region, null_peak, fdr,
+                max_false_share=MAX_FALSE_SHARE):
     """Per class (with candidates) and bin of expected reads (DEPTH): its tests (test_m: the expected reads of each
     class's tests), its calls (m, cls, called: of the candidates), and the false calls that the null windows of the
-    bin expect: their share at or below the p cut of the class (the p of its weakest q < fdr), times the tests of the
-    bin. A class takes the null windows of its region, the annotated starts the CDS's.
+    bin expect: their share at or below the p cut of the class (the p of its weakest q < fdr) and with their peak on
+    nt 0 (null_peak: peak_nt), times the tests of the bin. A class takes the null windows of its region, the annotated
+    starts the CDS's.
     false_share: expected_false / calls, with its INTERVAL (Clopper-Pearson for the null windows' share), at most 1;
-    NA without calls or null windows."""
+    NA without calls or null windows. kept: the calls of the bin stay called (false_share at most max_false_share, or
+    NA)."""
     nb, tail = depth_bin(null_m), (1 - INTERVAL) / 2
     rows = []
     for c, name in enumerate(CLASSES):
@@ -803,8 +831,9 @@ def false_calls(p, q, m, cls, called, test_m, null_p, null_m, null_region, fdr):
         tests = np.bincount(depth_bin(test_m[c]), minlength=len(DEPTH))
         calls = np.bincount(depth_bin(m[k & called]), minlength=len(DEPTH))
         for b in range(len(DEPTH)):
-            nul = null_p[kn & (nb == b)]
-            n, x = len(nul), int((nul <= cut).sum()) if cut > 0 else 0
+            kb = kn & (nb == b)
+            nul = null_p[kb]
+            n, x = len(nul), int(((nul <= cut) & (null_peak[kb] == 0)).sum()) if cut > 0 else 0
             false, share = np.nan, np.full(3, np.nan)
             if n:
                 rate = np.array([x / n, betaincinv(x, n - x + 1, tail) if x else 0.0,
@@ -813,29 +842,40 @@ def false_calls(p, q, m, cls, called, test_m, null_p, null_m, null_region, fdr):
                 if calls[b]:
                     share = np.minimum(rate * tests[b] / calls[b], 1.0)
             rows.append((name, DEPTH[b], DEPTH[b + 1] if b + 1 < len(DEPTH) else np.nan, int(tests[b]),
-                         int(calls[b]), cut, n, x, false, *share))
+                         int(calls[b]), cut, n, x, false, *share, not share[0] > max_false_share))
     return pd.DataFrame(rows, columns=FALSE_COLUMNS)
 
 
 def false_stats(fc):
-    """Per class, from false_calls(): its calls, the false calls summed over the bins (bins without null windows left
-    out), and their share of the calls (at most 1)."""
+    """Per class, from false_calls(): the calls dropped with their bin (not kept); of the kept bins the calls, the false
+    calls summed over the bins (bins without null windows left out), and their share of the calls (at most 1)."""
     stats = {}
     for name, g in fc.groupby("class", sort=False):
-        calls, false = int(g["calls"].sum()), g["expected_false"].sum(min_count=1)
-        stats.update({f"calls {name}": calls, f"expected_false {name}": false,
+        kept = g[g["kept"]]
+        calls, false = int(kept["calls"].sum()), kept["expected_false"].sum(min_count=1)
+        stats.update({f"calls_dropped {name}": int(g.loc[~g["kept"], "calls"].sum()), f"calls {name}": calls,
+                      f"expected_false {name}": false,
                       f"false_share {name}": min(false / calls, 1.0) if calls and not np.isnan(false) else np.nan})
     return stats
 
 
-def scan_calls(out, pos, p, q, cls, layout, tx, fdr, stats):
-    """A scan's calls (near_starts() on q < fdr) and the ORF of each candidate to its first in-frame stop, typed
-    against the annotated CDS: adds called, stopped_by, end and type to out (the starts table), and the counts to
-    stats. Returns the ORFs of the called starts but the annotated ones (start_orfs.tsv), and the catalogue
-    (catalogue.tsv): the uORFs and uoORFs of the called starts, and every annotated CDS (end: the annotation's)."""
+def bin_shares(fc, cls, m):
+    """Per candidate (cls, m: its class and expected reads): the false share of its class and bin in false_calls() (NaN:
+    none)."""
+    share = np.full((len(CLASSES), len(DEPTH)), np.nan)
+    share[[CLASSES.index(c) for c in fc["class"]], np.searchsorted(DEPTH, fc["expected_from"].to_numpy())] = \
+        fc["false_share"].to_numpy()
+    return share[cls, depth_bin(m)]
+
+
+def scan_calls(out, pos, called, stopped_by, layout, tx, stats):
+    """A scan's calls (called, stopped_by: near_starts(), then the false share of the bins) and the ORF of each
+    candidate to its first in-frame stop, typed against the annotated CDS: adds called, stopped_by, end and type to out
+    (the starts table), and the counts to stats. Returns the ORFs of the called starts but the annotated ones
+    (start_orfs.tsv), and the catalogue (catalogue.tsv): the uORFs and uoORFs of the called starts, and every annotated
+    CDS (end: the annotation's)."""
     t = tx[pos].astype(np.int64)
     start = pos - layout.first[t]
-    called, stopped_by = near_starts(pos, p, q < fdr, np.flatnonzero(cls == ANNOTATED))
     stop = next_stops(layout)[pos + 3]
     has_stop = (stop < layout.size) & (tx[np.minimum(stop, layout.size - 1)] == tx[pos])
     end = np.where(has_stop, stop - layout.first[t], -1)
@@ -942,18 +982,22 @@ def kernel_table(sheet, psites, tx, cs_flat, lengths):
     return pd.concat(rows, ignore_index=True)
 
 
-def make_pools(sheet, psites, start_lengths, size):
-    """Per pool (by name): the start-length P-sites per flat position, summed over its libraries (Pool)."""
+def make_pools(sheet, psites, start_lengths, size, pair_lengths=()):
+    """Per pool (by name): the start-length P-sites per flat position, summed over its libraries, and the positions of
+    the harringtonine P-sites of the pair lengths (of the start lengths) (Pool)."""
     pools = {}
     for name, group in sheet.groupby("pool", sort=True):
         sums = {kind: np.zeros(size, dtype=np.int64) for kind in ("harringtonine", "elongation", "multi")}
+        pair = [np.zeros(0, dtype=np.int64)]
         for kind in ("harringtonine", "elongation"):
             for prefix in group[kind]:
                 pos, length, multi = psites[prefix]
                 k = np.isin(length, start_lengths)
                 sums[kind] += np.bincount(pos[k], minlength=size)
                 sums["multi"] += np.bincount(pos[k & multi], minlength=size)
-        pools[name] = Pool(sums["harringtonine"], sums["elongation"], sums["multi"])
+                if kind == "harringtonine":
+                    pair.append(pos[k & np.isin(length, pair_lengths)].astype(np.int64))
+        pools[name] = Pool(sums["harringtonine"], sums["elongation"], sums["multi"], pair=np.sort(np.concatenate(pair)))
     return pools
 
 
@@ -976,11 +1020,12 @@ def finish(stats, out_prefix, report):
 
 
 def run(sheet_path, gtf, fasta, out_prefix, orfs_path=None, scan=False, start_lengths=None, start_codons=None,
-        fdr=FDR, window=WINDOW, report=True):
+        fdr=FDR, window=WINDOW, report=True, max_false_share=MAX_FALSE_SHARE):
     """Start evidence from the `pitstop orfs` runs of a library sheet (TSV pool, harringtonine, elongation:
     out prefixes, one row per replicate), for the starts of an ORF table and the annotated starts, or for every
     start codon (of `start_codons`, default START_CODONS) with harringtonine reads (scan: also the starts called
     at q < fdr and their ORFs). start_lengths (lo, hi): the read lengths that count; default: the QC's, in `window`.
+    max_false_share: the calls of a class and bin of expected reads with a larger false share are dropped (1: none).
     report: also <out_prefix>.starts.html (report/starts.py), from the tables only; also when no read length passes the QC,
     before the error."""
     if (orfs_path is None) == (not scan):
@@ -991,7 +1036,7 @@ def run(sheet_path, gtf, fasta, out_prefix, orfs_path=None, scan=False, start_le
     # the inputs, for the report: file names only, no paths
     stats = {"pitstop": __version__, "libraries_sheet": os.path.basename(sheet_path), "gtf": os.path.basename(gtf),
              "fasta": os.path.basename(fasta), "candidates_from": "scan" if scan else os.path.basename(orfs_path),
-             "fdr": fdr, "length_window": f"{window[0]}-{window[1]}",
+             "fdr": fdr, "max_false_share": max_false_share, "length_window": f"{window[0]}-{window[1]}",
              "start_lengths_given": "" if start_lengths is None else f"{start_lengths[0]}-{start_lengths[1]}"}
     sheet = pd.read_csv(sheet_path, sep="\t", dtype=str)
     prefixes = list(sheet["harringtonine"]) + list(sheet["elongation"])
@@ -1033,7 +1078,9 @@ def run(sheet_path, gtf, fasta, out_prefix, orfs_path=None, scan=False, start_le
                          f"every harringtonine library, a clear frame in every library): see "
                          f"{out_prefix}.lengths.tsv, or choose them with --start-lengths")
     stats["start_lengths"] = ",".join(map(str, start_lengths))
-    log.info("start lengths: %s", start_lengths)
+    pair = sorted(set(table.loc[table["pair"], "length"].tolist()) & set(start_lengths))
+    stats["pair_start_lengths"] = ",".join(map(str, pair))
+    log.info("start lengths: %s (pair lengths: %s)", start_lengths, pair)
 
     # the calibrated P-sites, per library and summed per pool
     shift = {prefix: g["shift"].to_numpy() for prefix, g in table.groupby("library", sort=False)}
@@ -1041,7 +1088,7 @@ def run(sheet_path, gtf, fasta, out_prefix, orfs_path=None, scan=False, start_le
     write_tsv(library_table(psites, start_lengths, table, layout, tx, region, cs_pos, role, pool_of, (lo, hi)),
               f"{out_prefix}.libraries.tsv")
     kernels = kernel_table(sheet, psites, tx, cs_flat, (lo, hi))
-    pools = make_pools(sheet, psites, start_lengths, layout.size)
+    pools = make_pools(sheet, psites, start_lengths, layout.size, pair)
     del psites
     for name, pl in pools.items():
         stats[f"harringtonine_psites {name}"] = int(pl.h.sum())
@@ -1056,7 +1103,7 @@ def run(sheet_path, gtf, fasta, out_prefix, orfs_path=None, scan=False, start_le
         factors.append(pd.DataFrame({"pool": name, "bin": bin_names(), "factor": pl.f}))
         stats.update({f"prior_shape {name} {r}": a for r, a in zip(REGIONS, pl.a)})
     null = pooled_moments(pools, null_win, tx, region, zone, bins)
-    null_region = region[null_win]
+    null_region, null_peak = region[null_win], peak_nt(pools.values(), null_win)
     phi = calibrate_phi(null.h, null.mean, null.var, null_region)
     stats.update(phi_stats(phi))
 
@@ -1069,13 +1116,15 @@ def run(sheet_path, gtf, fasta, out_prefix, orfs_path=None, scan=False, start_le
         stats.update(got)
     h, e, m, var = pooled_moments(pools, pos, tx, region, zone, bins)
     p = pvalues(h, m, var, region[pos], phi)
+    peak = peak_nt(pools.values(), pos)
     cls, n_tests, tested = class_tests(layout, tx, region, pos, cs_pos, scan, start_codons)
     if scan:
         # null windows clear of the called starts: harringtonine raises their codons 1-10, as for the annotated
         # starts. Call, drop the null windows in RAISED of the called starts, calibrate phi again, call again
-        first_calls, _ = near_starts(pos, p, class_q(p, cls, n_tests) < fdr, np.flatnonzero(cls == ANNOTATED))
+        first_calls, _ = near_starts(pos, p, (class_q(p, cls, n_tests) < fdr) & (peak == 0),
+                                     np.flatnonzero(cls == ANNOTATED))
         keep = ~covered(layout.size, pos[first_calls] + RAISED[0], pos[first_calls] + RAISED[1])[null_win]
-        null, null_region = Moments(*(x[keep] for x in null)), null_region[keep]
+        null, null_region, null_peak = Moments(*(x[keep] for x in null)), null_region[keep], null_peak[keep]
         phi = calibrate_phi(null.h, null.mean, null.var, null_region)
         p = pvalues(h, m, var, region[pos], phi)
         stats.update(phi_stats(phi))
@@ -1096,26 +1145,33 @@ def run(sheet_path, gtf, fasta, out_prefix, orfs_path=None, scan=False, start_le
         "frame": pd.Series((start - layout.cds_start[t]) % 3, dtype="Int64").mask(layout.cds_start[t] < 0),
         "ORF_id": [f"{n}_{x + 1}" for n, x in zip(layout.names[t], start)] if scan else ids,
         "harringtonine": h, "elongation": e, "expected": m,
-        "enrichment": h / np.maximum(m, 1e-300), "p": p, "typical_p": typical_p,
+        "enrichment": h / np.maximum(m, 1e-300), "p": p, "typical_p": typical_p, "peak_nt": peak,
         "multimapped": sum(window_sums(pl.multi, pos) for pl in pools.values())
         / np.maximum(sum(window_sums(pl.h, pos) + window_sums(pl.e, pos) for pl in pools.values()), 1),
         "shoulder": shoulder(pools.values(), pos),
     })
     q = class_q(p, cls, n_tests)
     out["q"] = q
-    stats.update(class_stats(q, cls, n_tests, fdr))
+    stats.update(class_stats(q, cls, n_tests, fdr, peak))
+    passing = (q < fdr) & (peak == 0)
+    if scan:
+        called, stopped_by = near_starts(pos, p, passing, np.flatnonzero(cls == ANNOTATED))
+    else:
+        called = passing
+    # the false share of each bin from these calls; the calls of the bins above max_false_share are dropped
+    test_m = [pooled_means(pools, t, tx, region, zone, bins) for t in tested]
+    fc = false_calls(p, q, m, cls, called, test_m, null_p, null.mean, null_region, null_peak, fdr, max_false_share)
+    write_tsv(fc, f"{out_prefix}.false_calls.tsv", na_rep="NA")
+    stats.update(false_stats(fc))
+    out["false_share"] = bin_shares(fc, cls, m)
+    called = called & ~(out["false_share"].to_numpy() > max_false_share)
     columns = STARTS_COLUMNS
     if scan:
-        orfs, catalogue = scan_calls(out, pos, p, q, cls, layout, tx, fdr, stats)
+        orfs, catalogue = scan_calls(out, pos, called, stopped_by, layout, tx, stats)
         write_tsv(catalogue, f"{out_prefix}.catalogue.tsv", na_rep="NA")
         write_tsv(orfs, f"{out_prefix}.start_orfs.tsv", na_rep="NA")
         columns = STARTS_COLUMNS + SCAN_COLUMNS
-    called = out["called"].to_numpy() if scan else q < fdr
     write_tsv(codon_table(layout, tested, pos, cls, called), f"{out_prefix}.start_codons.tsv")
-    test_m = [pooled_means(pools, t, tx, region, zone, bins) for t in tested]
-    fc = false_calls(p, q, m, cls, called, test_m, null_p, null.mean, null_region, fdr)
-    write_tsv(fc, f"{out_prefix}.false_calls.tsv", na_rep="NA")
-    stats.update(false_stats(fc))
     out = out[columns]
     log.info("%s", stats)
     write_tsv(out, f"{out_prefix}.starts.tsv", na_rep="NA")

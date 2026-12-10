@@ -129,8 +129,11 @@ simulation alone.
    codons. A scan calibrates it twice: the second time without the null
    codons in the window and codons 1-10 of the starts of a first call.
 4. **The scan.** Start codons with the smallest p first; a start is called
-   if it passes BH and no called start within 8 nt or 10 codons upstream
-   stops it. Each called start gives an ORF to its first in-frame stop.
+   if it passes BH, the peak of its window is on the first nt of its codon
+   (not on a neighbouring codon's), and no called start within 8 nt or 10
+   codons upstream stops it. Then the calls of a class and bin of expected
+   reads whose false share, from the null codons, is above 10% are dropped.
+   Each called start gives an ORF to its first in-frame stop.
 
 Full method, with worked examples: [Method: quant](method.md),
 [ORF counting](orfs.md) and [start sites](starts.md).

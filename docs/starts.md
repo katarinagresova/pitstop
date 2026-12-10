@@ -164,6 +164,19 @@ the narrow window, the start codon wins against its neighbours in 91-95% of
 the annotated starts with 30 or more harringtonine P-sites in the three
 windows.
 
+**The peak.** The window still holds nt 0 of three other codons: the codon
+1 nt after the start codon, and the codons 1 and 2 nt before it. A
+harringtonine peak on one of them gives the window many reads. Examples are
+the ribosomes that queue behind a pause, and a start at a codon that is not a
+start codon. The near-start rule ([section 5](#5-the-scan)) cannot stop the
+start codon beside such a peak, because the peak is not a candidate. So a
+start is called only when its **peak** is on nt 0: `peak_nt` is the nt of
+the window with the most harringtonine P-sites (-1, 0, 1 or 2; a tie with
+nt 0 is nt 0), and a call needs 0. The P-sites of a pair length at nt 1
+count at nt 0, because the calibration puts its start peak on nt 0 and 1
+([step 1](#1-calibration-and-start-lengths)). The null windows follow the
+same rule: one counts as a false call only with its peak on nt 0.
+
 ### 3. The background
 
 Without a start, the harringtonine P-sites of a window follow the elongation
@@ -227,11 +240,19 @@ an elongation peak (a pause) from being shrunk, so a pause is not called.
   at a codon that cannot start, mostly does not raise them.
 - `false_calls.tsv` gives the false calls per class and bin of expected
   reads (0-0.3, 0.3-1, 1-3, 3-10, 10-30, 30 or more). In each bin: the share
-  of the null windows at or below the $p$ of the last call of the class,
-  times the tests of the bin, and the share of the calls of the bin that this
+  of the null windows at or below the $p$ of the last call of the class and
+  with their peak on nt 0, times the tests of the bin, and the share of the calls of the bin that this
   makes false, with a 95% interval (Clopper-Pearson for the null windows'
   share). A class takes the null windows of its region; the annotated starts
-  take the CDS's. `starts_stats.tsv` gives the sums per class.
+  take the CDS's.
+- **A bin with a high false share drops its calls.** A call needs the false
+  share of its class and bin to be 10% or less (`--max-false-share`; 1 keeps
+  every call). `kept` in `false_calls.tsv` says which bins keep their calls,
+  and `false_share` in `starts.tsv` gives each start the share of its class
+  and bin. The share is the estimate itself, not the top of its interval: a
+  bin without null windows at the cut keeps its calls, and so does a bin
+  without null windows. `starts_stats.tsv` gives per class the calls dropped
+  (`calls_dropped`), and the sums of the kept bins.
 
 ### 5. The scan
 
@@ -245,9 +266,13 @@ they are called in order:
 1. The codons 1-10 of an annotated start are not called: harringtonine raises
    them when the start is used, and the test cannot tell them from a start.
 2. The candidates are taken by $p$, smallest first. A candidate with
-   $q < 0.05$ (`--fdr`) is **called** unless a called start stops it.
+   $q < 0.05$ (`--fdr`) and its peak on nt 0 ([section 2](#2-the-window))
+   is **called** unless a called start stops it.
 3. A called start stops the candidates within 8 nt of it and in its codons
    1-10. `stopped_by` names the start that stops a candidate.
+4. The calls in a bin with a false share above `--max-false-share`
+   ([section 4](#4-the-test)) are dropped. A dropped call still stops its
+   neighbours: they share its reads.
 
 Thus of two starts one or two codons apart, only the stronger is called.
 
@@ -290,25 +315,28 @@ catalogue's ORFs in other libraries, and score their frames with
 - **False calls by depth.** Windows with many expected reads have more peaks
   at codons that cannot start, so the false share is given per bin of
   expected reads (`false_calls.tsv` and the report). In the five pools of
-  the validation, 4-6% of the 5′ UTR calls with 0.3-3 expected reads are
-  false by the null windows, 11% with 3-10, and 23-24% with 10 or more (with
-  30 or more: 95% interval 7-60%). A lower `--fdr` does not make a bin
-  cleaner: in a bin, the null windows reach a small $p$ about as often as
-  the start codons do. In the 5′ UTR bin with 3-10 expected reads, the false
-  share stays at 8-10% from $p \le 0.01$ to $p \le 10^{-10}$, while the
-  calls go down by 87%. To keep fewer false calls, leave out whole bins: find
-  a call's bin by its class and `expected`.
-- **Deep 5′ UTR starts.** Other evidence does not show that the deep calls
-  are more often false. Their start context is that of the shallow calls: the
-  5′ UTR calls with 30 or more expected reads have a purine at -3 in 69% and
-  a G at +4 in 48%, the calls with 1-3 expected reads 67% and 46%, and the
-  start codons that are not called 50-56% and 29-30%. With a quarter false,
-  the deep calls would have about 64% and 42%. Most deep calls (64%) also
-  raise their codons 1-5, as a used start does. Thus the deep calls stay in
-  the output. Look at their `shoulder` before you use one alone. For one
-  start the shoulder is noisy: 28% of the annotated starts with 3 or more
-  expected reads have a shoulder of 0 or less (median 1.0), and so do 42-61%
-  of the null-codon peaks that reach the $p$ of a call (median -0.1 to 0.2).
+  the validation, 1-3% of the 5′ UTR calls with 0.3-10 expected reads are
+  false by the null windows, 10.4% with 10-30 (its calls are dropped), and
+  6% with 30 or more (95% interval 0.2-35%). A lower `--fdr` does not make a bin cleaner: in a bin,
+  the null windows reach a small $p$ about as often as the start codons do.
+  In the 5′ UTR bin with 3-10 expected reads, the false share stays at 2-3%
+  from $p \le 0.01$ to $p \le 10^{-10}$, while the start codons that reach
+  that $p$ go down by 87%. So pitstop drops whole bins: the calls of a bin
+  with a false share above 10% (`--max-false-share`).
+- **Deep 5′ UTR starts.** The deep bins have few null windows (147 at 30
+  or more expected reads in the validation), so their false share has a
+  wide interval, and one null window can move a bin across the 10% of
+  `--max-false-share`. Other evidence does not show that the deep calls are
+  more often false. Their start context is that of the shallow calls: the
+  5′ UTR calls with 10-30 expected reads have a purine at -3 in 70% and a G
+  at +4 in 55%, with 30 or more 72% and 51%, with 1-3 71% and 51%, and the
+  start codons that are not called 54-56% and 30-31%. Most deep calls (66%)
+  also raise their codons 1-5, as a used start does. To keep the calls of a
+  dropped bin, raise `--max-false-share`, and look at their `shoulder`
+  before you use one alone. For one start the shoulder is noisy: 28% of the
+  annotated starts with 3 or more expected reads have a shoulder of 0 or
+  less (median 1.0), and so do 32-73% of the null-codon peaks that reach
+  the $p$ of a call (median -0.6 to 0.7).
 - **3′ UTRs.** Harringtonine libraries can hold RNA fragments that the
   elongation libraries do not have, mostly in 3′ UTRs and of short reads.
   `false_calls.tsv` gives many expected false calls in 3′ UTRs; use those
@@ -338,29 +366,33 @@ with a CDS).
 - **Null windows** (held-out transcripts: $\phi$ from the null windows of
   half the transcripts, $p$ of the other half): 0.14-0.16x alpha at
   $p \le 0.01$ and 0.8-0.9x alpha at $p \le 0.001$ in 5′ UTRs; 0.30-0.33x
-  and 0.9x in CDSs.
-- **Annotated starts** (scan): 60% called (7,572 of 12,519); 25% of those
-  with less than 0.3 expected reads in the window, 27% with 0.3-1, 54% with
-  1-3, 94% with 3 or more. Of the annotated starts with a call within 8 nt,
-  the call is on the annotated codon in 99.1%.
+  and 0.95-0.98x in CDSs.
+- **Annotated starts** (scan): 58% called (7,238 of 12,519; of the 7,572
+  with $q < 0.05$, 265 have their peak off nt 0); 22% of those with less
+  than 0.3 expected reads in the window, 25% with 0.3-1, 51% with 1-3, 90%
+  with 3 or more. Of the annotated starts with a call within 8 nt, the call
+  is on the annotated codon in 99.9%.
 - **Swaps**: with an elongation library as the "harringtonine" library of
   another replicate (replicate 3 on 2, and replicate 1 on 2, in each pool),
-  2 and 1 of the 12,519 annotated starts are called, and 104 and 128 5′ UTR
-  starts at q < 0.05 (6,321 with the harringtonine libraries).
-- **Start context**: called 5′ UTR starts have a purine at -3 in 65-69% and a
-  G at +4 in 46-52%; start codons in 5′ UTRs that are not called, at the
+  1 and 1 of the 12,519 annotated starts are called, and 65 and 90 5′ UTR
+  starts (3,820 with the harringtonine libraries).
+- **Start context**: called 5′ UTR starts have a purine at -3 in 69-73% and a
+  G at +4 in 50-55%; start codons in 5′ UTRs that are not called, at the
   same depth, 54-58% and 30-34% ([Kozak 1986](#references)). The sequence
   plays no part in the test.
-- **5′ UTR calls**: 6,321 5′ UTR starts have q < 0.05, and the scan calls
-  4,848 of them (the near-start rule); the catalogue has 3,495 uORFs and 942
-  uoORFs. False calls among the 5′ UTR calls, estimated per bin of expected
-  reads (the null windows' rate at the cut times the 5′ UTR start codons of
-  the bin): 10% below 30 expected reads, 13% in all. At 30 or more expected
-  reads, the null codons of that depth give 24% (95% interval 7-60%). The
-  harringtonine reads in codons 1-5 after the call do not point to more: 37%
-  of the deep calls raise these codons more than 2-fold against the codons
-  before the call, as do 36-41% of the calls with 1-30 expected reads. Too
-  few null codons of that depth reach the cut (4) to give their share.
+- **5′ UTR calls**: 6,321 5′ UTR starts have $q < 0.05$. 4,751 of them have
+  their peak on nt 0, and the scan calls 4,251 (the near-start rule). The
+  bin with 10-30 expected reads has a false share above 10% (10.4%, 95%
+  interval 2-30%), so its 431 calls are dropped: 3,820 calls stay, and the
+  catalogue has 2,791 uORFs and 751 uoORFs. False calls among the 5′ UTR
+  calls, estimated per bin of expected reads (the null windows' rate at the
+  cut times the 5′ UTR start codons of the bin): before the drop 3.7% below
+  30 expected reads and 4.3% in all, after it 3.6%. At 30 or more expected
+  reads, 6% (95% interval 0.2-35%): one of the 147 null windows of that
+  depth reaches the cut. The harringtonine reads in codons 1-5 after the
+  call do not point to more: 37% of the deep calls raise these codons more
+  than 2-fold against the codons before the call, as do 38-44% of the calls
+  with 1-30 expected reads.
 
 ## References
 

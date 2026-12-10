@@ -575,9 +575,9 @@ def start_checks(d, chosen, mixed, paired, moved, pairs):
                     "; ".join(f"{x} nt moved {nt(v)}" + (" (pair)" if x in paired else "") for x, v in sorted(moves))
                     or "no start length moved",
                     f"harringtonine start peak within {sx.MAX_SHIFT} nt of nt 0; a pair onto nt 0 and 1", "lengths"))
-        key = f"q<{float(stats['fdr']):g} annotated"
-        out.append(("Annotated starts", "info", f"{count(float(stats[key]))} of "
-                    f"{count(float(stats['tests annotated']))} called", f"q < {stats['fdr']}", "calls"))
+        out.append(("Annotated starts", "info", f"{count(float(stats['calls annotated']))} of "
+                    f"{count(float(stats['tests annotated']))} called", f"q < {stats['fdr']}, peak on nt 0, bin's false share "
+                    f"≤ {max_share(stats)}", "calls"))
         classes = codon_classes(d["codons"])
         line = next((x for x in (atg_line(d["codons"], c, label) for c, label in classes) if x), None)
         if line:
@@ -734,13 +734,18 @@ def pair_panel(d, r, L, chosen, charts, i):
             + "</div>\n")
 
 
-def false_panel(fc, name):
+def max_share(stats):
+    """--max-false-share as a share: 10%."""
+    return pct(float(stats["max_false_share"]), 0)
+
+
+def false_panel(fc, name, stats):
     """The false share per class (rows) and bin of expected reads (columns), from false_calls.tsv."""
     bins = fc.drop_duplicates("expected_from")[["expected_from", "expected_to"]].itertuples(index=False)
     heads = [f"{a:g}–{b:g}" if not isna(b) else f"{a:g} or more" for a, b in bins]
     cell = lambda r: (("–" if isna(r.false_share) else
                        f"{pct(r.false_share, 0)} ({pct(r.false_share_low, 0)[:-1]}–{pct(r.false_share_high, 0)})")
-                      + (f" of {count(r.calls)}" if r.calls else ""))
+                      + (f" of {count(r.calls)}" if r.calls else "") + (", dropped" if r.calls and not r.kept else ""))
     rows = [[label] + [cell(r) for r in fc[fc["class"] == c].itertuples()]
             for c, label in CALL_CLASSES if (fc["class"] == c).any()]
     return (f'<div class="panel scroll">{html_table(pd.DataFrame(rows, columns=["Class"] + heads), heads)}'
@@ -749,8 +754,8 @@ def false_panel(fc, name):
             f"that are false, its {100 * sx.INTERVAL:.0f}% interval, and the calls. The share: the null windows "
             "(windows with no start codon nearby) of the same region and bin at the p of the last call of the class, "
             "as a share of them, times the tests of the bin, over its calls. Few null windows give a wide interval; "
-            "–: no calls, or no null windows in the bin. To keep fewer false calls, leave out the calls of the bins "
-            "with a high share.</p>"
+            f"–: no calls, or no null windows in the bin. Dropped: the share is above {max_share(stats)} "
+            "(--max-false-share), so the calls of the bin are not called.</p>"
             + tsv_view(fc.assign(p_cut=fc["p_cut"].map(lambda v: f"{v:.2g}")), f"{name}.false_calls.tsv")
             + "</div>\n")
 
@@ -761,28 +766,37 @@ def calls_section(d, name):
     key = f"q<{float(fdr):g}"
     num = lambda k: float(stats[k]) if stats.get(k, "") != "" else np.nan
     scan = stats["candidates_from"] == "scan"
+    mx = max_share(stats)
     rows = [(label, count(num(f"tests {c}")), count(num(f"candidates {c}")), count(num(f"{key} {c}")),
-             count(num(f"calls {c}")), count(num(f"expected_false {c}")), pct(num(f"false_share {c}"), 0))
+             count(num(f"peak_off_start {c}")), count(num(f"calls_dropped {c}")), count(num(f"calls {c}")),
+             count(num(f"expected_false {c}")), pct(num(f"false_share {c}"), 0))
             for c, label in CALL_CLASSES if f"tests {c}" in stats]
-    num_cols = ["Tests", "Candidates", f"q < {fdr}", "Calls", "Expected false", "False share"]
+    num_cols = ["Tests", "Candidates", f"q < {fdr}", "Peak off nt 0", "Dropped", "Calls", "Expected false",
+                "False share"]
     table = pd.DataFrame(rows, columns=["Class"] + num_cols)
     tl = [("Candidates", count(num("candidates")) if scan else count(num("orf_table_rows")),
            "start codons with initiation reads" if scan else "rows of the ORF table"),
-          ("Annotated starts", count(num(f"{key} annotated")), f"of {count(num('tests annotated'))}, q < {fdr}"),
+          ("Annotated starts", count(num("calls annotated")), f"of {count(num('tests annotated'))} called"),
           ("Null windows", count(num("null_windows")), "no start codon nearby")]
     if scan:
-        tl.insert(1, ("Called", count(num("called")), f"q < {fdr}, not stopped"))
-    stopped = (f" {count(num('stopped'))} candidates with q < {fdr} were not called: a called or annotated start stops "
-               f"the candidates within {sx.NEAR[1]} nt and in its codons 1–10, where harringtonine raises the reads."
+        tl.insert(1, ("Called", count(num("called")), f"q < {fdr}, peak on nt 0, not stopped, bin ≤ {mx} false"))
+    stopped = (f" {count(num('stopped'))} candidates were stopped: a called or annotated start stops the candidates "
+               f"within {sx.NEAR[1]} nt and in its codons 1–10, where harringtonine raises the reads. A dropped call "
+               "still stops them: they share its reads."
                if scan else "")
-    calls_note = f"q < {fdr} and not stopped by a call nearby" if scan else f"q < {fdr}"
+    calls_note = (f"q < {fdr}, peak on nt 0, not stopped by a call nearby, and not dropped" if scan
+                  else f"q < {fdr}, peak on nt 0, and not dropped")
     body = (tiles(tl)
             + f'<div class="panel scroll">{html_table(table, num_cols)}'
             '<p class="note">A class is one BH family: the annotated starts, and the other candidates by region. Tests: '
             "the start codons of the class (a scan tests those with harringtonine reads; the others count with p = 1). "
-            f"Calls: {esc(calls_note)}. Expected false: the sum over the bins of expected reads below. False share: of "
-            f"the calls.{stopped}</p></div>\n"
-            + false_panel(d["false"], name))
+            f"Peak off nt 0: q < {esc(str(fdr))}, but another nt of the window has the most initiation P-sites (the "
+            "start of a neighbouring codon, or a queue behind a pause); not called. "
+            f"Dropped: calls in the bins of expected reads below whose false share is above {mx} "
+            "(--max-false-share); not called. "
+            f"Calls: {esc(calls_note)}. Expected false: the sum over the bins below that are not dropped. False share: "
+            f"of the calls.{stopped}</p></div>\n"
+            + false_panel(d["false"], name, stats))
     if scan:
         orfs = pd.DataFrame([(ty, count(num(f"start_orfs {ty}")), count(num(f"catalogue {ty}")))
                              for ty in ORF_TYPES if f"start_orfs {ty}" in stats or f"catalogue {ty}" in stats],

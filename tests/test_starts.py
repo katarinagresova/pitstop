@@ -196,7 +196,9 @@ def test_false_calls_per_class_and_depth():
     null_p = np.full(len(null_region), 0.5)
     null_p[(null_region == starts.UTR3) & (null_m < 1)] = 0.005
     null_p[[3 * starts.CDS, 3 * starts.CDS + 2]] = 0.005
-    fc = starts.false_calls(p, p, m, cls, np.ones(len(cls), bool), test_m, null_p, null_m, null_region, 0.05)
+    null_peak = np.zeros(len(null_region), dtype=np.int64)
+    fc = starts.false_calls(p, p, m, cls, np.ones(len(cls), bool), test_m, null_p, null_m, null_region, null_peak,
+                            0.05)
     assert list(fc.columns) == starts.FALSE_COLUMNS and len(fc) == len(starts.CLASSES) * len(starts.DEPTH)
     shallow = fc[fc["expected_from"] == 0.3].set_index("class")
     assert shallow["null_at_cut"].tolist() == [0, 1, 2, 0, 1] and (shallow["null_windows"] == 2).all()
@@ -208,9 +210,41 @@ def test_false_calls_per_class_and_depth():
     deep = fc[fc["expected_from"] == 3].set_index("class")
     assert deep.loc["CDS", "expected_false"] == 1 and np.isnan(deep.loc["CDS", "false_share"])   # no calls
     assert fc[fc["null_windows"] == 0]["expected_false"].isna().all()
-    got = starts.false_stats(fc)
-    assert got["expected_false CDS"] == 6 and got["calls CDS"] == 1 and got["false_share CDS"] == 1
-    assert got["expected_false 5UTR"] == 0 and got["false_share 5UTR"] == 0
+    # the calls of a bin with a false share above max_false_share are dropped; a bin without a share keeps its calls.
+    # Each candidate gets the share of its class and bin
+    assert shallow["kept"].tolist() == [True, False, False, True, False]
+    assert fc.loc[fc["false_share"].isna(), "kept"].all()
+    assert starts.bin_shares(fc, cls, m).tolist() == [0, 1, 1, 0, 1]
+    got = starts.false_stats(fc)                       # the kept bins: the CDS's deep bin, no calls, 1 false expected
+    assert got["calls_dropped CDS"] == 1 and got["calls CDS"] == 0 and got["expected_false CDS"] == 1
+    assert np.isnan(got["false_share CDS"])
+    assert got["expected_false 5UTR"] == 0 and got["false_share 5UTR"] == 0 and got["calls_dropped 5UTR"] == 0
+    every = starts.false_stats(starts.false_calls(p, p, m, cls, np.ones(len(cls), bool), test_m, null_p, null_m,
+                                                  null_region, null_peak, 0.05, 1.0))   # 1 keeps every bin
+    assert every["expected_false CDS"] == 6 and every["calls CDS"] == 1 and every["false_share CDS"] == 1
+    assert every["calls_dropped CDS"] == 0
+    # a null window is a false call only with its peak on nt 0, as a candidate: one shallow 3' UTR one is off it
+    null_peak[3 * starts.UTR3] = 1
+    off = starts.false_calls(p, p, m, cls, np.ones(len(cls), bool), test_m, null_p, null_m, null_region, null_peak,
+                             0.05)
+    off = off[off["expected_from"] == 0.3].set_index("class")
+    assert off.loc["3UTR", "null_at_cut"] == 1 and off.loc["3UTR", "null_windows"] == 2
+
+
+def test_peak_nt():
+    # the nt of the window (-1..2) with the most harringtonine P-sites; a pair length's P-sites at nt 1 count at nt 0;
+    # ties go to nt 0, then to the nearer nt (+1 before -1); the pools add
+    h = np.zeros(60, dtype=np.int64)
+    h[[10, 11]] = 3, 5          # nt 1 leads
+    h[[20, 21]] = 3, 5          # nt 1 too, but 3 of its 5 are a pair length's: 6 at nt 0, 2 at nt 1
+    h[[29, 30]] = 2, 2          # a tie of nt -1 and nt 0
+    h[[39, 41]] = 2, 2          # a tie of nt -1 and nt 1, none at nt 0
+    pos = np.array([10, 20, 30, 40, 50])   # 50: no reads
+    one = starts.Pool(h, h, None, pair=np.array([21, 21, 21]))
+    assert starts.peak_nt([one], pos).tolist() == [1, 0, 0, 1, 0]
+    other = starts.Pool(np.zeros(60, dtype=np.int64), None, None, pair=np.zeros(0, dtype=np.int64))
+    other.h[29] = 1
+    assert starts.peak_nt([one, other], pos).tolist() == [1, 0, -1, 1, 0]
 
 
 def test_near_starts_best_first():
@@ -341,7 +375,7 @@ def test_mixed_length_anchors_its_pair(tmp_path):
     assert qc.loc[mixed, "start_peak"].isin([-1, 0]).all() and qc.loc[mixed, "beside_nt"].isin([-1, 0]).all()
     assert qc["calibrated"].all() and (qc.loc[thirty, "shift"] == 1).all() and (qc.loc[~thirty, "shift"] == 0).all()
     assert (qc["offset"] == orfs_offsets(qc) + thirty).all()
-    assert (qc["qc"] == "pass").all() and st["start_lengths"] == "28,29,30"
+    assert (qc["qc"] == "pass").all() and st["start_lengths"] == "28,29,30" and st["pair_start_lengths"] == "30"
     out = out.set_index("ORF_id")
     q = out["q"]
     assert (out.loc[out.index.str.endswith(":CDS"), "q"] < 0.05).all()
@@ -456,7 +490,9 @@ def test_scan_calls(started):
     cds = by_truth[by_truth.index.str.endswith(":CDS")]
     assert cds["called"].all() and (cds["type"] == "CDS").all()
     assert sum(by_truth.at[i, "called"] for i in PLANTED) >= 6
-    want = {"S1_uATG": "uORF", "S1_uCTG": "uORF", "S2_uoORF": "uoORF", "S3_ext": "extension", "S4_pairATG": "uORF",
+    assert (out.loc[out["called"], "peak_nt"] == 0).all() and (out.loc[out["called"], "q"] < 0.05).all()
+    assert not (out.loc[out["called"], "false_share"] > starts.MAX_FALSE_SHARE).any()
+    want ={"S1_uATG": "uORF", "S1_uCTG": "uORF", "S2_uoORF": "uoORF", "S3_ext": "extension", "S4_pairATG": "uORF",
             "S5_first": "uORF", "N1_ORF": "other"}
     for i, t in want.items():
         assert by_truth.at[i, "type"] == t, i
@@ -493,6 +529,33 @@ def test_scan_start_codons_and_fdr(started, tmp_path):
     with pytest.raises(ValueError, match="scan"):
         starts.run(str(started["sheet"]), str(data["gtf"]), str(data["fasta"]), str(tmp_path / "x"),
                    str(data["orfs"]), start_codons=("ATG",))
+
+
+def test_scan_max_false_share(started, tmp_path):
+    # the calls of a bin with a false share above --max-false-share are dropped, with their ORFs; a dropped call still
+    # stops its neighbours. starts.tsv false_share is the share of the candidate's class and bin. The synthetic null
+    # windows never reach the cut (every share 0), so a cut below 0 drops every bin with a share: only the calls in bins
+    # without null windows stay
+    data = started["data"]
+    cli.main(["starts", "--libraries", str(started["sheet"]), "--gtf", str(data["gtf"]), "--fasta", str(data["fasta"]),
+              "--scan", "--max-false-share", "-1", "--out-prefix", str(tmp_path / "x")])
+    out = pd.read_csv(tmp_path / "x.starts.tsv", sep="\t")
+    st = pd.read_csv(tmp_path / "x.starts_stats.tsv", sep="\t").set_index("stat")["value"]
+    fc = pd.read_csv(tmp_path / "x.false_calls.tsv", sep="\t")
+    before = started["scan"]
+    assert (out["ORF_id"] == before["ORF_id"]).all() and out["stopped_by"].equals(before["stopped_by"])
+    assert (before["called"] | ~out["called"]).all() and out.loc[out["called"], "false_share"].isna().all()
+    dropped = int(before["called"].sum() - out["called"].sum())
+    assert dropped > 0 and sum(int(st[f"calls_dropped {c}"]) for c in starts.CLASSES) == dropped
+    assert int(st["called"]) == out["called"].sum() and st["max_false_share"] == "-1.0"
+    assert (fc["kept"] == fc["false_share"].isna()).all()
+    share = fc.set_index(["class", "expected_from"])["false_share"]
+    b = np.array(starts.DEPTH)[starts.depth_bin(out["expected"].to_numpy())]
+    assert np.allclose(out["false_share"], share.reindex(pd.MultiIndex.from_arrays([out["class"], b])), equal_nan=True)
+    cat = pd.read_csv(tmp_path / "x.catalogue.tsv", sep="\t")
+    so = pd.read_csv(tmp_path / "x.start_orfs.tsv", sep="\t")
+    assert set(so["ORF_id"]) <= set(out.loc[out["called"], "ORF_id"]) and (cat["type"] == "CDS").sum() == 37
+    assert (cat["type"] == "CDS").all()                 # every uORF and uoORF call sits in a bin with a share
 
 
 def test_scan_null_windows_clear_of_called_starts(started, tmp_path, monkeypatch):

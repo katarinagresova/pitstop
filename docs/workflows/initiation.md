@@ -132,7 +132,9 @@ pitstop starts --libraries libraries.tsv --gtf annotation.gtf --fasta genome.fa 
 `--scan` tests every ATG and near-cognate start codon with initiation reads,
 and calls the starts with q < 0.05. `--start-codons ATG,CTG` tests fewer
 codons, `--fdr` sets the cut, and `--orfs table.tsv` tests the starts of a
-given table instead.
+given table instead. The calls of a class and bin of expected reads whose
+false share, estimated from null windows, is above 10% are dropped:
+`--max-false-share` sets this cut, and 1 keeps every call.
 
 Before you use the calls, read the report, `out/starts.starts.html`
 ([Usage](../usage.md#the-report-of-starts)):
